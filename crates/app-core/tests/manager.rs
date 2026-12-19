@@ -6,11 +6,14 @@ use std::sync::Arc;
 
 use app_core::{
     db::LocalDBManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
-    Error, GenerateOptions, ListQuery, LocalManager, Manager, ManagerConfig, ModelStatus,
+    Error, GenerateOptions, LocalManager, Manager, ManagerConfig, ModelStatus, NoteQuery,
 };
 use serde_json::json;
 
-#[cfg_attr(not(any(feature = "llm", feature = "transcription")), allow(unused_mut))]
+#[cfg_attr(
+    not(any(feature = "llm", feature = "transcription")),
+    allow(unused_mut)
+)]
 fn without_models(data_dir: &std::path::Path) -> ManagerConfig {
     let mut config = ManagerConfig::new(data_dir);
     #[cfg(feature = "llm")]
@@ -27,22 +30,34 @@ fn without_models(data_dir: &std::path::Path) -> ManagerConfig {
 #[tokio::test]
 async fn database_works_through_the_manager() {
     let dir = tempfile::tempdir().unwrap();
-    let manager: Arc<dyn Manager> =
-        Arc::new(LocalManager::start(without_models(dir.path())).await.unwrap());
+    let manager: Arc<dyn Manager> = Arc::new(
+        LocalManager::start(without_models(dir.path()))
+            .await
+            .unwrap(),
+    );
     assert!(dir.path().join("app.db").exists());
 
     let db = manager.db();
-    db.put_schema("todo", json!({"type": "object", "required": ["title"]}))
+    let note = db.create_note("write tests").await.unwrap();
+    db.add_reminder(note.id, 1).await.unwrap();
+    db.update_settings(json!({"nudge": {"quiet_hours": 1}}))
         .await
         .unwrap();
-    let todo = db
-        .create_in(None, Some("todo"), json!({"title": "write tests", "done": false}))
+    let hits = db.search_notes("tests", &NoteQuery::new()).await.unwrap();
+    assert_eq!(hits.items[0].note.id, note.id);
+    assert_eq!(db.due_reminders(2).await.unwrap().len(), 1);
+
+    // Everything is still there after reopening the file.
+    drop((db, manager));
+    let manager = LocalManager::start(without_models(dir.path()))
         .await
         .unwrap();
-    db.set_field(todo.name.as_str(), "/done", json!(true)).await.unwrap();
-    assert!(db.exists(todo.name.as_str()).await.unwrap());
-    let hits = db.search("tests", &ListQuery::new()).await.unwrap();
-    assert_eq!(hits.items[0].entity.contents["done"], json!(true));
+    let db = manager.db();
+    assert_eq!(
+        db.get_note(note.id).await.unwrap().unwrap().text,
+        "write tests"
+    );
+    assert_eq!(db.get_settings().await.unwrap().nudge.quiet_hours, 1);
 }
 
 #[tokio::test]
@@ -80,7 +95,7 @@ async fn parts_can_be_swapped() {
         Arc::new(UnavailableLLM("remote LLM offline".into())),
         Arc::new(UnavailableTranscriber("remote ASR offline".into())),
     );
-    assert!(!manager.db().exists("x").await.unwrap());
+    assert_eq!(manager.db().get_note(1).await.unwrap(), None);
     match manager.llm().wait_ready().await {
         Err(Error::ModelUnavailable(msg)) => assert_eq!(msg, "remote LLM offline"),
         other => panic!("{other:?}"),
@@ -89,14 +104,15 @@ async fn parts_can_be_swapped() {
 
 #[test]
 fn errors_serialize_for_the_frontend() {
-    let err = Error::Validation(vec!["/age: -1 is less than the minimum of 0".into()]);
+    let err = Error::NotFound("note 7".into());
     let value = serde_json::to_value(&err).unwrap();
-    assert_eq!(value["kind"], "validation");
-    assert_eq!(value["details"][0], "/age: -1 is less than the minimum of 0");
-    assert!(value["message"].as_str().unwrap().contains("schema validation failed"));
+    assert_eq!(
+        value,
+        json!({"kind": "not_found", "message": "not found: note 7"})
+    );
 }
 
-/// Everything at once, with real models: the template's happy path.
+/// Everything at once, with real models: the app's happy path.
 #[cfg(all(feature = "llm", feature = "transcription"))]
 #[test]
 #[ignore = "downloads ~730 MB of models"]
@@ -133,9 +149,13 @@ fn all_services_start_and_answer() {
 
         // Store the LLM's answer and find it again.
         let db = manager.db();
-        db.create("answer", None, json!({"text": answer}))
-            .await
-            .unwrap();
-        assert_eq!(db.search("yes", &ListQuery::new()).await.unwrap().total, 1);
+        db.create_note(&answer).await.unwrap();
+        assert_eq!(
+            db.search_notes("yes", &NoteQuery::new())
+                .await
+                .unwrap()
+                .total,
+            1
+        );
     })
 }

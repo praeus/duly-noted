@@ -1,710 +1,433 @@
 //! DBManager behaviour against a real libSQL database.
 
-use app_core::{
-    DBManager, Error, FieldFilter, FilterOp, ListQuery, LocalDBManager, Sort, SortKey,
-};
-use serde_json::{json, Value};
+use app_core::{DBManager, DeletedFilter, Error, LocalDBManager, NoteQuery, Settings, TimeOfDay};
+use serde_json::json;
 
 async fn db() -> LocalDBManager {
     LocalDBManager::open_in_memory().await.unwrap()
 }
 
-fn person_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "name": { "type": "string" },
-            "age": { "type": "integer", "minimum": 0 },
-            "address": {
-                "type": "object",
-                "properties": { "city": { "type": "string" } }
-            },
-            "tags": { "type": "array", "items": { "type": "string" } }
-        },
-        "required": ["name"]
-    })
+/// A database with these notes, created in order. Returns their ids.
+async fn db_with_notes(texts: &[&str]) -> (LocalDBManager, Vec<i64>) {
+    let db = db().await;
+    let mut ids = Vec::new();
+    for text in texts {
+        ids.push(db.create_note(text).await.unwrap().id);
+        // Distinct modification times, so "newest first" is well defined.
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    (db, ids)
 }
 
-async fn db_with_people() -> LocalDBManager {
+fn texts(notes: &[app_core::Note]) -> Vec<&str> {
+    notes.iter().map(|n| n.text.as_str()).collect()
+}
+
+// ----- notes ---------------------------------------------------------------
+
+#[tokio::test]
+async fn create_get_update() {
     let db = db().await;
-    db.put_schema("person", person_schema()).await.unwrap();
-    for (id, name, age, city) in [
-        ("p1", "Ada Lovelace", 36, "London"),
-        ("p2", "Alan Turing", 41, "Manchester"),
-        ("p3", "Grace Hopper", 85, "New York"),
-        ("p4", "Edsger Dijkstra", 72, "Nuenen"),
-        ("p5", "Barbara Liskov", 85, "Boston"),
+    let note = db.create_note("buy milk").await.unwrap();
+    assert_eq!(note.text, "buy milk");
+    assert_eq!(note.created_at, note.modified_at);
+    assert_eq!(note.notified_at, None);
+    assert!(!note.deleted);
+    assert_eq!(db.get_note(note.id).await.unwrap(), Some(note.clone()));
+
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let updated = db.update_note(note.id, "buy oat milk").await.unwrap();
+    assert_eq!(updated.text, "buy oat milk");
+    assert_eq!(updated.created_at, note.created_at);
+    assert!(updated.modified_at > note.modified_at);
+}
+
+#[tokio::test]
+async fn blank_notes_are_rejected() {
+    let db = db().await;
+    for text in ["", "  \n\t"] {
+        let err = db.create_note(text).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument(_)), "{err:?}");
+    }
+    let note = db.create_note("x").await.unwrap();
+    assert!(matches!(
+        db.update_note(note.id, " ").await,
+        Err(Error::InvalidArgument(_))
+    ));
+}
+
+#[tokio::test]
+async fn missing_notes_are_not_found() {
+    let db = db().await;
+    assert_eq!(db.get_note(42).await.unwrap(), None);
+    for result in [
+        db.update_note(42, "x").await,
+        db.delete_note(42).await,
+        db.restore_note(42).await,
+        db.mark_note_notified(42, 1).await,
     ] {
-        db.create(
-            id,
-            Some("person"),
-            json!({"name": name, "age": age, "address": {"city": city}}),
-        )
-        .await
-        .unwrap();
+        assert!(matches!(result, Err(Error::NotFound(_))), "{result:?}");
     }
-    db
-}
-
-fn ids<T>(items: &[T], id: impl Fn(&T) -> &str) -> Vec<String> {
-    items.iter().map(|i| id(i).to_owned()).collect()
-}
-
-// ----- schemas -------------------------------------------------------------
-
-#[tokio::test]
-async fn schema_put_get_list_delete() {
-    let db = db().await;
-    db.put_schema("person", person_schema()).await.unwrap();
-    db.put_schema("note", json!({"type": "object"})).await.unwrap();
-    assert_eq!(db.get_schema("person").await.unwrap(), Some(person_schema()));
-    assert_eq!(db.get_schema("nope").await.unwrap(), None);
-    assert_eq!(db.list_schemas().await.unwrap(), vec!["note", "person"]);
-
-    assert!(db.delete_schema("note").await.unwrap());
-    assert!(!db.delete_schema("note").await.unwrap());
-    assert_eq!(db.list_schemas().await.unwrap(), vec!["person"]);
+    assert!(!db.purge_note(42).await.unwrap());
 }
 
 #[tokio::test]
-async fn invalid_schema_is_rejected() {
-    let db = db().await;
-    let err = db
-        .put_schema("bad", json!({"type": "not-a-type"}))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::InvalidSchema(_)), "{err:?}");
-}
+async fn soft_delete_restore_and_purge() {
+    let (db, ids) = db_with_notes(&["one", "two", "three"]).await;
+    let deleted = db.delete_note(ids[1]).await.unwrap();
+    assert!(deleted.deleted);
 
-#[tokio::test]
-async fn validate_reports_every_violation() {
-    let db = db().await;
-    db.put_schema("person", person_schema()).await.unwrap();
-    db.validate("person", &json!({"name": "x", "age": 3}))
+    let visible = db.list_notes(&NoteQuery::new()).await.unwrap();
+    assert_eq!(texts(&visible.items), ["three", "one"]);
+    let trash = db
+        .list_notes(&NoteQuery::new().deleted(DeletedFilter::Only))
         .await
         .unwrap();
-    match db.validate("person", &json!({"age": -1, "tags": [1]})).await {
-        Err(Error::Validation(errors)) => assert_eq!(errors.len(), 3, "{errors:?}"),
-        other => panic!("expected validation errors, got {other:?}"),
+    assert_eq!(texts(&trash.items), ["two"]);
+    let all = db
+        .list_notes(&NoteQuery::new().deleted(DeletedFilter::Include))
+        .await
+        .unwrap();
+    assert_eq!(all.total, 3);
+
+    assert!(!db.restore_note(ids[1]).await.unwrap().deleted);
+    assert_eq!(db.list_notes(&NoteQuery::new()).await.unwrap().total, 3);
+
+    db.delete_note(ids[0]).await.unwrap();
+    db.delete_note(ids[2]).await.unwrap();
+    assert_eq!(db.purge_deleted().await.unwrap(), 2);
+    assert_eq!(db.get_note(ids[0]).await.unwrap(), None);
+    assert!(db.purge_note(ids[1]).await.unwrap());
+    assert_eq!(
+        db.list_notes(&NoteQuery::new().deleted(DeletedFilter::Include))
+            .await
+            .unwrap()
+            .total,
+        0
+    );
+}
+
+#[tokio::test]
+async fn purged_ids_are_not_reused() {
+    let db = db().await;
+    let first = db.create_note("first").await.unwrap();
+    db.purge_note(first.id).await.unwrap();
+    let second = db.create_note("second").await.unwrap();
+    assert!(second.id > first.id);
+}
+
+#[tokio::test]
+async fn list_pages_newest_first() {
+    let (db, ids) = db_with_notes(&["a", "b", "c", "d", "e"]).await;
+    let first = db.list_notes(&NoteQuery::new().page(0, 2)).await.unwrap();
+    assert_eq!(texts(&first.items), ["e", "d"]);
+    assert_eq!(first.total, 5);
+    assert!(first.has_more());
+    let last = db.list_notes(&NoteQuery::new().page(4, 2)).await.unwrap();
+    assert_eq!(texts(&last.items), ["a"]);
+    assert!(!last.has_more());
+
+    // Editing a note moves it to the top.
+    db.update_note(ids[0], "a again").await.unwrap();
+    let page = db.list_notes(&NoteQuery::new().page(0, 1)).await.unwrap();
+    assert_eq!(texts(&page.items), ["a again"]);
+
+    for limit in [0, 1001] {
+        assert!(matches!(
+            db.list_notes(&NoteQuery::new().page(0, limit)).await,
+            Err(Error::InvalidArgument(_))
+        ));
     }
-    assert!(matches!(
-        db.validate("missing", &json!({})).await,
-        Err(Error::SchemaNotFound(_))
-    ));
 }
 
 #[tokio::test]
-async fn schema_in_use_cannot_be_deleted() {
-    let db = db_with_people().await;
-    assert!(matches!(
-        db.delete_schema("person").await,
-        Err(Error::InvalidArgument(_))
-    ));
-}
+async fn search_matches_words_and_prefixes() {
+    let (db, ids) = db_with_notes(&[
+        "Call the dentist about Tuesday",
+        "Dentist bill paid",
+        "Ideas for the garden: tomatoes, basil",
+        "Café opening hours",
+    ])
+    .await;
 
-#[tokio::test]
-async fn verify_rechecks_after_schema_change() {
-    let db = db_with_people().await;
-    db.verify("p1").await.unwrap();
-    // Tighten the schema: existing data no longer fits.
-    let mut stricter = person_schema();
-    stricter["properties"]["age"]["maximum"] = json!(50);
-    db.put_schema("person", stricter).await.unwrap();
-    db.verify("p1").await.unwrap();
-    assert!(matches!(db.verify("p3").await, Err(Error::Validation(_))));
-    assert!(matches!(db.verify("zzz").await, Err(Error::NotFound(_))));
-}
-
-// ----- create / get / set --------------------------------------------------
-
-#[tokio::test]
-async fn create_and_get() {
-    let db = db().await;
-    let e = db.create_in(None, None, json!({"title": "hello"})).await.unwrap();
-    assert_eq!(e.name.as_str().len(), 36, "uuid id");
-    assert_eq!(e.schema, None);
-    assert!(e.created_at > 0 && e.created_at == e.updated_at);
-
-    assert_eq!(db.get(e.name.as_str()).await.unwrap(), Some(e.clone()));
-    assert_eq!(
-        db.get_contents(e.name.as_str()).await.unwrap(),
-        Some(json!({"title": "hello"}))
-    );
-    assert_eq!(db.get("missing").await.unwrap(), None);
-    assert_eq!(db.get_contents("missing").await.unwrap(), None);
-}
-
-#[tokio::test]
-async fn create_validates_against_schema() {
-    let db = db().await;
-    db.put_schema("person", person_schema()).await.unwrap();
-    let err = db
-        .create_in(None, Some("person"), json!({"age": 3}))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Validation(_)), "{err:?}");
-    assert!(matches!(
-        db.create_in(None, Some("nope"), json!({})).await,
-        Err(Error::SchemaNotFound(_))
-    ));
-    let e = db
-        .create_in(None, Some("person"), json!({"name": "Ada"}))
-        .await
-        .unwrap();
-    assert_eq!(e.schema.as_deref(), Some("person"));
-}
-
-#[tokio::test]
-async fn create_with_id_rejects_duplicates() {
-    let db = db().await;
-    db.create("a", None, json!(1)).await.unwrap();
-    assert!(matches!(
-        db.create("a", None, json!(2)).await,
-        Err(Error::AlreadyExists(_))
-    ));
-    assert!(matches!(
-        db.create("", None, json!(2)).await,
-        Err(Error::InvalidName(_))
-    ));
-}
-
-#[tokio::test]
-async fn set_contents_replaces_and_validates() {
-    let db = db_with_people().await;
-    let before = db.get("p1").await.unwrap().unwrap();
-    let after = db
-        .set_contents("p1", json!({"name": "Augusta Ada King"}))
-        .await
-        .unwrap();
-    assert_eq!(after.contents, json!({"name": "Augusta Ada King"}));
-    assert_eq!(after.created_at, before.created_at);
-    assert!(after.updated_at >= before.updated_at);
-
-    assert!(matches!(
-        db.set_contents("p1", json!({"age": 1})).await,
-        Err(Error::Validation(_))
-    ));
-    // The failed write left the stored document alone.
-    assert_eq!(db.get("p1").await.unwrap().unwrap().contents, after.contents);
-    assert!(matches!(
-        db.set_contents("missing", json!({})).await,
-        Err(Error::NotFound(_))
-    ));
-}
-
-#[tokio::test]
-async fn exists_and_delete() {
-    let db = db_with_people().await;
-    assert!(db.exists("p1").await.unwrap());
-    assert!(!db.exists("nope").await.unwrap());
-    assert!(db.delete("p1").await.unwrap());
-    assert!(!db.delete("p1").await.unwrap());
-    assert!(!db.exists("p1").await.unwrap());
-}
-
-// ----- fields ----------------------------------------------------------------
-
-#[tokio::test]
-async fn get_field() {
-    let db = db_with_people().await;
-    assert_eq!(
-        db.get_field("p1", "/address/city").await.unwrap(),
-        Some(json!("London"))
-    );
-    assert_eq!(
-        db.get_field("p1", "address.city").await.unwrap(),
-        Some(json!("London"))
-    );
-    assert_eq!(db.get_field("p1", "").await.unwrap().unwrap()["age"], json!(36));
-    assert_eq!(db.get_field("p1", "/address/zip").await.unwrap(), None);
-    assert!(matches!(
-        db.get_field("nope", "/name").await,
-        Err(Error::NotFound(_))
-    ));
-}
-
-#[tokio::test]
-async fn set_field_creates_paths_and_validates() {
-    let db = db_with_people().await;
-    let e = db.set_field("p1", "/age", json!(37)).await.unwrap();
-    assert_eq!(e.contents["age"], json!(37));
-
-    let e = db.set_field("p1", "address.zip", json!("NW1")).await.unwrap();
-    assert_eq!(e.contents["address"], json!({"city": "London", "zip": "NW1"}));
-
-    db.set_field("p1", "/tags", json!(["math"])).await.unwrap();
-    let e = db.set_field("p1", "/tags/-", json!("poetry")).await.unwrap();
-    assert_eq!(e.contents["tags"], json!(["math", "poetry"]));
-
-    // Schema violation: nothing is written.
-    assert!(matches!(
-        db.set_field("p1", "/age", json!("old")).await,
-        Err(Error::Validation(_))
-    ));
-    assert_eq!(db.get_field("p1", "/age").await.unwrap(), Some(json!(37)));
-
-    // Path through a scalar.
-    assert!(matches!(
-        db.set_field("p1", "/age/years", json!(1)).await,
-        Err(Error::InvalidPath(_))
-    ));
-    assert!(matches!(
-        db.set_field("nope", "/a", json!(1)).await,
-        Err(Error::NotFound(_))
-    ));
-}
-
-#[tokio::test]
-async fn remove_field() {
-    let db = db_with_people().await;
-    let e = db.remove_field("p1", "/address").await.unwrap();
-    assert_eq!(e.contents, json!({"name": "Ada Lovelace", "age": 36}));
-    // Removing a required field breaks the schema.
-    assert!(matches!(
-        db.remove_field("p1", "/name").await,
-        Err(Error::Validation(_))
-    ));
-    // Absent field: unchanged.
-    let same = db.remove_field("p1", "/nope").await.unwrap();
-    assert_eq!(same.updated_at, e.updated_at);
-}
-
-// ----- merge upsert ------------------------------------------------------------
-
-#[tokio::test]
-async fn merge_upsert_creates_then_merges() {
-    let db = db().await;
-    db.put_schema("person", person_schema()).await.unwrap();
-
-    let created = db
-        .merge_upsert(
-            "x",
-            Some("person"),
-            json!({"name": "Ada", "address": {"city": "London"}, "drop": null}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        created.contents,
-        json!({"name": "Ada", "address": {"city": "London"}})
-    );
-
-    let merged = db
-        .merge_upsert(
-            "x",
-            None,
-            json!({"age": 36, "address": {"zip": "NW1"}, "name": "Ada L."}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        merged.contents,
-        json!({"name": "Ada L.", "age": 36, "address": {"city": "London", "zip": "NW1"}})
-    );
-    assert_eq!(merged.schema.as_deref(), Some("person"));
-    assert_eq!(merged.created_at, created.created_at);
-
-    // null deletes a key.
-    let merged = db
-        .merge_upsert("x", None, json!({"address": null}))
-        .await
-        .unwrap();
-    assert_eq!(merged.contents, json!({"name": "Ada L.", "age": 36}));
-
-    // A merge that breaks the schema is refused.
-    assert!(matches!(
-        db.merge_upsert("x", None, json!({"name": null})).await,
-        Err(Error::Validation(_))
-    ));
-    assert_eq!(db.get_field("x", "/name").await.unwrap(), Some(json!("Ada L.")));
-}
-
-// ----- list ----------------------------------------------------------------------
-
-#[tokio::test]
-async fn list_paginates_in_id_order_by_default() {
-    let db = db_with_people().await;
-    let page = db.list(&ListQuery::new().page(0, 2)).await.unwrap();
-    assert_eq!(page.total, 5);
-    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["p1", "p2"]);
-    assert!(page.has_more());
-
-    let page = db.list(&ListQuery::new().page(4, 2)).await.unwrap();
-    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["p5"]);
-    assert!(!page.has_more());
-
-    assert!(matches!(
-        db.list(&ListQuery::new().page(0, 0)).await,
-        Err(Error::InvalidArgument(_))
-    ));
-}
-
-#[tokio::test]
-async fn list_sorts_by_fields() {
-    let db = db_with_people().await;
-    let q = ListQuery::new()
-        .sort(Sort::desc(SortKey::Field("/age".into())))
-        .sort(Sort::asc(SortKey::Field("name".into())));
-    let page = db.list(&q).await.unwrap();
-    // Two 85-year-olds, ordered by name.
-    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["p5", "p3", "p4", "p2", "p1"]);
-
-    let q = ListQuery::new().sort(Sort::asc(SortKey::Field("/address/city".into())));
-    let page = db.list(&q).await.unwrap();
-    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["p5", "p1", "p2", "p3", "p4"]);
-
-    assert!(matches!(
-        db.list(&ListQuery::new().sort(Sort::asc(SortKey::Rank))).await,
-        Err(Error::InvalidArgument(_))
-    ));
-}
-
-#[tokio::test]
-async fn list_filters_by_field() {
-    let db = db_with_people().await;
-    db.create("n1", None, json!({"text": "not a person"}))
-        .await
-        .unwrap();
-
-    let list = |q: ListQuery| {
-        let db = &db;
-        async move { ids(&db.list(&q).await.unwrap().items, |e| e.name.as_str()) }
-    };
-
-    assert_eq!(list(ListQuery::new().schema("person")).await.len(), 5);
-    assert_eq!(
-        list(ListQuery::new().filter(FieldFilter::new("/name", FilterOp::Contains, "an")))
-            .await,
-        ["p2"], // "Alan Turing"; matching is case-insensitive but needs the substring
-    );
-    assert_eq!(
-        list(ListQuery::new().filter(FieldFilter::new("name", FilterOp::Contains, "RA")))
-            .await,
-        ["p3", "p4", "p5"],
-    );
-    assert_eq!(
-        list(ListQuery::new().filter(FieldFilter::new(
-            "/address/city",
-            FilterOp::StartsWith,
-            "new"
-        )))
-        .await,
-        ["p3"],
-    );
-    assert_eq!(
-        list(ListQuery::new().filter(FieldFilter::new("/age", FilterOp::Eq, 85))).await,
-        ["p3", "p5"],
-    );
-    assert_eq!(
-        list(
-            ListQuery::new()
-                .filter(FieldFilter::new("/age", FilterOp::Gte, 41))
-                .filter(FieldFilter::new("/age", FilterOp::Lt, 85))
-        )
-        .await,
-        ["p2", "p4"],
-    );
-    assert_eq!(
-        list(ListQuery::new().filter(FieldFilter::new("/age", FilterOp::Ne, 85))).await,
-        ["n1", "p1", "p2", "p4"],
-    );
-    assert_eq!(
-        list(ListQuery::new().filter(FieldFilter::new("/text", FilterOp::Exists, Value::Null)))
-            .await,
-        ["n1"],
-    );
-    assert_eq!(
-        list(ListQuery::new().filter(FieldFilter::new("/age", FilterOp::Eq, Value::Null)))
-            .await,
-        ["n1"],
-    );
-    // LIKE wildcards in the needle are literal.
+    let hits = db.search_notes("dentist", &NoteQuery::new()).await.unwrap();
+    assert_eq!(hits.total, 2);
     assert!(
-        list(ListQuery::new().filter(FieldFilter::new("/name", FilterOp::Contains, "%")))
-            .await
-            .is_empty()
+        hits.items[0].snippet.contains("[Dentist]") || hits.items[0].snippet.contains("[dentist]")
     );
-}
 
-#[tokio::test]
-async fn list_filters_booleans() {
-    let db = db().await;
-    db.create("a", None, json!({"done": true})).await.unwrap();
-    db.create("b", None, json!({"done": false})).await.unwrap();
-    let page = db
-        .list(&ListQuery::new().filter(FieldFilter::new("/done", FilterOp::Eq, true)))
+    // Every word must match; the last one as a prefix.
+    let hits = db
+        .search_notes("dentist tue", &NoteQuery::new())
         .await
         .unwrap();
-    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["a"]);
-}
-
-// ----- search ----------------------------------------------------------------------
-
-async fn db_with_notes() -> LocalDBManager {
-    let db = db().await;
-    db.put_schema("note", json!({"type": "object"})).await.unwrap();
-    for (id, title, body, pinned) in [
-        ("n1", "Groceries", "milk, eggs and bread", false),
-        ("n2", "Recipe", "bread dough: flour, water, salt, yeast", true),
-        ("n3", "Travel", "Train to Zürich, then the café", false),
-        ("n4", "Ideas", "a bread-themed app? Bread bread bread", true),
-    ] {
-        db.create(
-            id,
-            Some("note"),
-            json!({"title": title, "body": body, "pinned": pinned, "meta": {"tags": [title.to_lowercase()]}}),
-        )
-        .await
-        .unwrap();
-    }
-    db
-}
-
-#[tokio::test]
-async fn search_finds_text_anywhere_in_the_document() {
-    let db = db_with_notes().await;
-    let page = db.search("bread", &ListQuery::new()).await.unwrap();
-    assert_eq!(page.total, 3);
-    // Ranked: the note that is mostly about bread comes first.
-    assert_eq!(page.items[0].entity.name, "n4");
-    assert!(page.items[0].snippet.contains("[bread]") || page.items[0].snippet.contains("[Bread]"));
-
-    // Nested arrays are indexed too.
-    let page = db.search("travel", &ListQuery::new()).await.unwrap();
-    assert_eq!(ids(&page.items, |h| h.entity.name.as_str()), ["n3"]);
-}
-
-#[tokio::test]
-async fn search_handles_prefixes_diacritics_and_punctuation() {
-    let db = db_with_notes().await;
-    let hits = |page: app_core::Page<app_core::SearchHit>| ids(&page.items, |h| h.entity.name.as_str());
-    // Last word is a prefix (search as you type).
-    assert_eq!(hits(db.search("yea", &ListQuery::new()).await.unwrap()), ["n2"]);
-    // All words must match.
     assert_eq!(
-        hits(db.search("bread flour", &ListQuery::new()).await.unwrap()),
-        ["n2"]
+        texts(
+            &hits
+                .items
+                .iter()
+                .map(|h| h.note.clone())
+                .collect::<Vec<_>>()
+        ),
+        ["Call the dentist about Tuesday"]
     );
-    // Diacritics are folded.
-    assert_eq!(hits(db.search("zurich", &ListQuery::new()).await.unwrap()), ["n3"]);
-    assert_eq!(hits(db.search("CAFE", &ListQuery::new()).await.unwrap()), ["n3"]);
-    // FTS syntax characters are taken literally rather than failing.
-    assert!(db.search("\"AND (OR* -", &ListQuery::new()).await.is_ok());
+    // Diacritics are folded, punctuation is literal.
+    assert_eq!(
+        db.search_notes("cafe", &NoteQuery::new())
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+    assert_eq!(
+        db.search_notes("garden:", &NoteQuery::new())
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+    assert_eq!(
+        db.search_notes("\"OR", &NoteQuery::new())
+            .await
+            .unwrap()
+            .total,
+        0
+    );
     assert!(matches!(
-        db.search("   ", &ListQuery::new()).await,
+        db.search_notes("  ", &NoteQuery::new()).await,
         Err(Error::InvalidArgument(_))
     ));
-}
 
-#[tokio::test]
-async fn search_combines_with_filters_sorting_and_paging() {
-    let db = db_with_notes().await;
-    let q = ListQuery::new()
-        .schema("note")
-        .filter(FieldFilter::new("/pinned", FilterOp::Eq, true));
-    let page = db.search("bread", &q).await.unwrap();
-    assert_eq!(page.total, 2);
-    assert_eq!(ids(&page.items, |h| h.entity.name.as_str()), ["n4", "n2"]);
-
-    let q = ListQuery::new()
-        .sort(Sort::asc(SortKey::Field("/title".into())))
-        .page(1, 1);
-    let page = db.search("bread", &q).await.unwrap();
-    assert_eq!(page.total, 3);
-    // Groceries, Ideas, Recipe -> second is Ideas.
-    assert_eq!(ids(&page.items, |h| h.entity.name.as_str()), ["n4"]);
-}
-
-#[tokio::test]
-async fn search_index_follows_updates_and_deletes() {
-    let db = db_with_notes().await;
-    db.set_field("n1", "/body", json!("apples and pears"))
+    // Edits are reindexed; deleted notes are left out unless asked for.
+    db.update_note(ids[2], "Ideas for the balcony")
         .await
         .unwrap();
-    let page = db.search("bread", &ListQuery::new()).await.unwrap();
-    assert_eq!(page.total, 2);
-    let page = db.search("pears", &ListQuery::new()).await.unwrap();
-    assert_eq!(ids(&page.items, |h| h.entity.name.as_str()), ["n1"]);
-
-    db.delete("n1").await.unwrap();
-    assert_eq!(db.search("pears", &ListQuery::new()).await.unwrap().total, 0);
-
-    db.merge_upsert("n9", None, json!({"title": "pears again"}))
-        .await
-        .unwrap();
-    assert_eq!(db.search("pears", &ListQuery::new()).await.unwrap().total, 1);
-}
-
-// ----- persistence and concurrency ---------------------------------------------------
-
-#[tokio::test]
-async fn data_persists_across_reopen() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("nested").join("app.db");
-    {
-        let db = LocalDBManager::open(&path).await.unwrap();
-        db.put_schema("person", person_schema()).await.unwrap();
-        db.create("p", Some("person"), json!({"name": "Ada"}))
+    assert_eq!(
+        db.search_notes("garden", &NoteQuery::new())
             .await
-            .unwrap();
+            .unwrap()
+            .total,
+        0
+    );
+    assert_eq!(
+        db.search_notes("balcony", &NoteQuery::new())
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+    db.delete_note(ids[1]).await.unwrap();
+    assert_eq!(
+        db.search_notes("dentist", &NoteQuery::new())
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+    let trash = NoteQuery::new().deleted(DeletedFilter::Only);
+    assert_eq!(db.search_notes("dentist", &trash).await.unwrap().total, 1);
+    db.purge_note(ids[1]).await.unwrap();
+    assert_eq!(db.search_notes("bill", &trash).await.unwrap().total, 0);
+}
+
+#[tokio::test]
+async fn sample_comes_from_recent_notes() {
+    let (db, ids) = db_with_notes(&["1", "2", "3", "4", "5", "6"]).await;
+    db.delete_note(ids[5]).await.unwrap();
+    for _ in 0..20 {
+        let sample = db.sample_notes(2, 3).await.unwrap();
+        assert_eq!(sample.len(), 2);
+        // From the 3 most recent that are not deleted, newest first.
+        for note in &sample {
+            assert!(["3", "4", "5"].contains(&note.text.as_str()), "{note:?}");
+        }
+        assert!(sample[0].modified_at >= sample[1].modified_at);
     }
-    let db = LocalDBManager::open(&path).await.unwrap();
-    assert_eq!(db.get_field("p", "/name").await.unwrap(), Some(json!("Ada")));
+    assert_eq!(db.sample_notes(10, 100).await.unwrap().len(), 5);
+    assert!(db.sample_notes(0, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn nudge_picks_a_quiet_note() {
+    let (db, ids) = db_with_notes(&[
+        "never notified",
+        "notified long ago",
+        "just notified",
+        "gone",
+    ])
+    .await;
+    db.mark_note_notified(ids[1], 1_000).await.unwrap();
+    db.mark_note_notified(ids[2], 9_000).await.unwrap();
+    db.delete_note(ids[3]).await.unwrap();
+
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..50 {
+        let note = db.nudge_candidate(5_000).await.unwrap().unwrap();
+        seen.insert(note.text);
+    }
+    let expected: std::collections::HashSet<String> = ["never notified", "notified long ago"]
+        .map(String::from)
+        .into();
+    assert_eq!(seen, expected);
+
+    db.mark_note_notified(ids[0], 9_000).await.unwrap();
+    db.mark_note_notified(ids[1], 9_000).await.unwrap();
+    assert_eq!(db.nudge_candidate(5_000).await.unwrap(), None);
+}
+
+// ----- reminders -----------------------------------------------------------
+
+#[tokio::test]
+async fn reminders_belong_to_notes() {
+    let (db, ids) = db_with_notes(&["dentist", "garden"]).await;
+    let later = db.add_reminder(ids[0], 2_000).await.unwrap();
+    let sooner = db.add_reminder(ids[0], 1_000).await.unwrap();
+    db.add_reminder(ids[1], 1_500).await.unwrap();
+    assert!(later.is_pending());
+    assert_eq!(later.note_id, ids[0]);
+    assert_eq!(
+        db.get_reminder(later.id).await.unwrap(),
+        Some(later.clone())
+    );
+
+    let for_dentist = db.reminders_for(ids[0]).await.unwrap();
+    assert_eq!(for_dentist, [sooner.clone(), later.clone()]);
+
     assert!(matches!(
-        db.set_field("p", "/age", json!(-5)).await,
-        Err(Error::Validation(_))
+        db.add_reminder(999, 1).await,
+        Err(Error::NotFound(_))
     ));
-    assert_eq!(db.search("ada", &ListQuery::new()).await.unwrap().total, 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_field_updates_are_not_lost() {
-    let db = std::sync::Arc::new(db().await);
-    db.create("c", None, json!({})).await.unwrap();
-    let tasks: Vec<_> = (0..50)
-        .map(|i| {
-            let db = db.clone();
-            tokio::spawn(async move {
-                db.set_field("c", &format!("/k{i}"), json!(i)).await.unwrap();
-                db.merge_upsert("c", None, json!({ format!("m{i}"): i }))
-                    .await
-                    .unwrap();
-            })
-        })
-        .collect();
-    for t in tasks {
-        t.await.unwrap();
-    }
-    let contents = db.get_contents("c").await.unwrap().unwrap();
-    assert_eq!(contents.as_object().unwrap().len(), 100);
-}
-
-// ----- names and namespaces ------------------------------------------------------------
-
-#[tokio::test]
-async fn entities_are_addressed_by_namespaced_name() {
-    let db = db().await;
-    let e = db
-        .create("acme::people::ada", None, json!({"name": "Ada"}))
-        .await
-        .unwrap();
-    assert_eq!(e.name, "acme::people::ada");
-    assert_eq!(e.name.name(), "ada");
-    assert_eq!(e.name.namespace(), Some("acme::people"));
-
-    // The same short name in another namespace is a different entity.
-    db.create("acme::robots::ada", None, json!({"name": "Ada bot"}))
-        .await
-        .unwrap();
-    db.create("ada", None, json!({"name": "root Ada"})).await.unwrap();
-
-    assert_eq!(
-        db.get_field("acme::people::ada", "/name").await.unwrap(),
-        Some(json!("Ada"))
-    );
-    db.set_field("acme::robots::ada", "/name", json!("Ada 2"))
-        .await
-        .unwrap();
-    assert_eq!(
-        db.get_contents("acme::robots::ada").await.unwrap(),
-        Some(json!({"name": "Ada 2"}))
-    );
-    assert_eq!(
-        db.get_field("ada", "/name").await.unwrap(),
-        Some(json!("root Ada"))
-    );
-    assert!(!db.exists("acme::ada").await.unwrap());
-    assert!(db.delete("acme::people::ada").await.unwrap());
-    assert!(db.exists("acme::robots::ada").await.unwrap());
-}
-
-#[tokio::test]
-async fn malformed_names_are_rejected_everywhere() {
-    let db = db().await;
-    for bad in ["", "a::", "::a", "a:::b", "a b", "a:b"] {
-        assert!(
-            matches!(db.create(bad, None, json!({})).await, Err(Error::InvalidName(_))),
-            "create {bad:?}"
-        );
-        assert!(matches!(db.get(bad).await, Err(Error::InvalidName(_))), "get {bad:?}");
-        assert!(
-            matches!(db.set_contents(bad, json!({})).await, Err(Error::InvalidName(_))),
-            "set {bad:?}"
-        );
-        assert!(
-            matches!(
-                db.merge_upsert(bad, None, json!({})).await,
-                Err(Error::InvalidName(_))
-            ),
-            "upsert {bad:?}"
-        );
-        assert!(matches!(db.exists(bad).await, Err(Error::InvalidName(_))));
-    }
     assert!(matches!(
-        db.create_in(Some("a::"), None, json!({})).await,
-        Err(Error::InvalidName(_))
+        db.update_reminder(999, 1).await,
+        Err(Error::NotFound(_))
+    ));
+
+    assert!(db.delete_reminder(sooner.id).await.unwrap());
+    assert!(!db.delete_reminder(sooner.id).await.unwrap());
+    assert_eq!(db.reminders_for(ids[0]).await.unwrap(), std::slice::from_ref(&later));
+
+    // Purging a note takes its reminders with it.
+    db.purge_note(ids[0]).await.unwrap();
+    assert_eq!(db.get_reminder(later.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn due_reminders_fire_once() {
+    let (db, ids) = db_with_notes(&["dentist", "garden", "trash"]).await;
+    let r1 = db.add_reminder(ids[0], 1_000).await.unwrap();
+    let r2 = db.add_reminder(ids[1], 2_000).await.unwrap();
+    let r3 = db.add_reminder(ids[1], 3_000).await.unwrap();
+    db.add_reminder(ids[2], 500).await.unwrap();
+    db.delete_note(ids[2]).await.unwrap();
+
+    // Reminders on deleted notes never come due.
+    assert_eq!(db.next_reminder_at().await.unwrap(), Some(1_000));
+    assert!(db.due_reminders(999).await.unwrap().is_empty());
+
+    let due = db.due_reminders(2_000).await.unwrap();
+    let due_ids: Vec<i64> = due.iter().map(|d| d.reminder.id).collect();
+    assert_eq!(due_ids, [r1.id, r2.id]);
+    assert_eq!(due[0].note.text, "dentist");
+
+    let fired = db.mark_reminder_notified(r1.id, 2_001).await.unwrap();
+    assert_eq!(fired.notified_at, Some(2_001));
+    assert_eq!(
+        db.get_note(ids[0]).await.unwrap().unwrap().notified_at,
+        Some(2_001)
+    );
+    db.mark_reminder_notified(r2.id, 2_002).await.unwrap();
+    assert!(db.due_reminders(2_500).await.unwrap().is_empty());
+    assert_eq!(db.next_reminder_at().await.unwrap(), Some(3_000));
+
+    // Moving a fired reminder makes it pending again.
+    let moved = db.update_reminder(r1.id, 4_000).await.unwrap();
+    assert!(moved.is_pending());
+    db.mark_reminder_notified(r3.id, 3_001).await.unwrap();
+    assert_eq!(db.next_reminder_at().await.unwrap(), Some(4_000));
+
+    // Restoring a note brings its reminders back.
+    db.restore_note(ids[2]).await.unwrap();
+    assert_eq!(db.next_reminder_at().await.unwrap(), Some(500));
+
+    assert!(matches!(
+        db.mark_reminder_notified(999, 1).await,
+        Err(Error::NotFound(_))
     ));
 }
 
+// ----- settings ------------------------------------------------------------
+
 #[tokio::test]
-async fn create_in_generates_names_inside_the_namespace() {
+async fn settings_default_until_changed() {
     let db = db().await;
-    let e = db.create_in(Some("inbox"), None, json!({})).await.unwrap();
-    assert_eq!(e.name.namespace(), Some("inbox"));
-    assert_eq!(e.name.name().len(), 36);
-    let root = db.create_in(None, None, json!({})).await.unwrap();
-    assert_eq!(root.name.namespace(), None);
+    assert_eq!(db.get_settings().await.unwrap(), Settings::default());
+
+    let settings = db
+        .update_settings(json!({
+            "llm": {"temperature": 0.2, "model_url": "https://example.com/m.gguf"},
+            "nudge": {"times": ["18:30", "08:05", "18:30"]}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(settings.llm.temperature, 0.2);
+    assert_eq!(settings.llm.max_tokens, Settings::default().llm.max_tokens);
+    // Sorted, without duplicates.
+    assert_eq!(
+        settings.nudge.times,
+        [
+            TimeOfDay::new(8, 5).unwrap(),
+            TimeOfDay::new(18, 30).unwrap()
+        ]
+    );
+    assert_eq!(db.get_settings().await.unwrap(), settings);
+    assert_eq!(
+        serde_json::to_value(&settings.nudge.times).unwrap(),
+        json!(["08:05", "18:30"])
+    );
+
+    // A patch merges into what is stored; null goes back to the default.
+    let settings = db
+        .update_settings(json!({"llm": {"model_url": null}, "transcription": {"language": "en"}}))
+        .await
+        .unwrap();
+    assert_eq!(settings.llm.model_url, None);
+    assert_eq!(settings.llm.temperature, 0.2);
+    assert_eq!(settings.transcription.language, "en");
+
+    assert_eq!(db.reset_settings().await.unwrap(), Settings::default());
+    assert_eq!(db.get_settings().await.unwrap(), Settings::default());
 }
 
 #[tokio::test]
-async fn list_and_search_by_namespace() {
+async fn invalid_settings_change_nothing() {
     let db = db().await;
-    for name in [
-        "top",
-        "acme::a",
-        "acme::b",
-        "acme::people::ada",
-        "acme::people::alan",
-        "acme::people::staff::grace",
-        "acmeco::x", // shares a prefix with `acme` but is not inside it
+    db.update_settings(json!({"llm": {"temperature": 1.0}}))
+        .await
+        .unwrap();
+    for patch in [
+        json!({"llm": {"temperature": 5}}),
+        json!({"llm": {"temperature": "hot"}}),
+        json!({"llm": {"sample_size": 20, "sample_window": 10}}),
+        json!({"llm": {"model_url": "file:///etc/passwd"}}),
+        json!({"transcription": {"language": "xx"}}),
+        json!({"nudge": {"times": ["25:00"]}}),
+        json!({"nudge": {"times": ["9"]}}),
+        json!("not an object"),
     ] {
-        db.create(name, None, json!({"text": format!("note {name}")}))
-            .await
-            .unwrap();
+        let err = db.update_settings(patch.clone()).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument(_)), "{patch}: {err:?}");
     }
-    let names = |page: app_core::Page<app_core::Entity>| ids(&page.items, |e| e.name.as_str());
+    assert_eq!(db.get_settings().await.unwrap().llm.temperature, 1.0);
+}
 
+#[test]
+fn time_of_day_parses_hh_mm() {
+    assert_eq!("9:05".parse::<TimeOfDay>().unwrap().to_string(), "09:05");
     assert_eq!(
-        names(db.list(&ListQuery::new().namespace("acme")).await.unwrap()),
-        ["acme::a", "acme::b"]
+        "23:59".parse::<TimeOfDay>().unwrap().minutes(),
+        23 * 60 + 59
     );
-    assert_eq!(
-        names(db.list(&ListQuery::new().within("acme::people")).await.unwrap()),
-        ["acme::people::ada", "acme::people::alan", "acme::people::staff::grace"]
-    );
-    assert_eq!(
-        db.list(&ListQuery::new().within("acme")).await.unwrap().total,
-        5
-    );
-    assert_eq!(
-        names(db.list(&ListQuery::new().namespace("")).await.unwrap()),
-        ["top"]
-    );
-    assert_eq!(db.list(&ListQuery::new().within("")).await.unwrap().total, 7);
-    assert!(matches!(
-        db.list(&ListQuery::new().namespace("acme::")).await,
-        Err(Error::InvalidName(_))
-    ));
-
-    let hits = db
-        .search("note", &ListQuery::new().within("acme::people"))
-        .await
-        .unwrap();
-    assert_eq!(hits.total, 3);
-
-    let sorted = db
-        .list(&ListQuery::new().within("acme").sort(Sort::desc(SortKey::Name)))
-        .await
-        .unwrap();
-    assert_eq!(sorted.items[0].name, "acme::people::staff::grace");
+    for bad in ["24:00", "12:60", "12", "12:5", ":30", "ab:cd", "123:00"] {
+        assert!(bad.parse::<TimeOfDay>().is_err(), "{bad}");
+    }
 }

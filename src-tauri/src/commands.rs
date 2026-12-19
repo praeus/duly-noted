@@ -1,10 +1,11 @@
 //! Tauri commands: a thin layer over the [`app_core::Manager`] traits.
 //!
-//! Arguments arrive camelCased from JavaScript (`invoke("entity_get_field",
-//! { name, path })`); errors are `{ kind, message, details }` objects.
+//! Arguments arrive camelCased from JavaScript (`invoke("reminder_add",
+//! { noteId, remindAt })`); errors are `{ kind, message }` objects.
 
 use app_core::{
-    AudioClip, Entity, GenerateOptions, ListQuery, ModelStatus, Page, SearchHit, Transcript,
+    AudioClip, GenerateOptions, ModelStatus, Note, NoteHit, NoteId, NoteQuery, Page, Reminder,
+    ReminderId, Settings, Transcript,
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -16,128 +17,111 @@ use crate::AppState;
 
 type Result<T> = std::result::Result<T, app_core::Error>;
 
-// ----- schemas -----------------------------------------------------------
+// ----- notes -------------------------------------------------------------
 
 #[tauri::command]
-pub async fn schema_put(state: State<'_, AppState>, name: String, schema: Value) -> Result<()> {
-    state.0.db().put_schema(&name, schema).await
+pub async fn note_create(state: State<'_, AppState>, text: String) -> Result<Note> {
+    state.0.db().create_note(&text).await
 }
 
 #[tauri::command]
-pub async fn schema_get(state: State<'_, AppState>, name: String) -> Result<Option<Value>> {
-    state.0.db().get_schema(&name).await
+pub async fn note_get(state: State<'_, AppState>, id: NoteId) -> Result<Option<Note>> {
+    state.0.db().get_note(id).await
 }
 
 #[tauri::command]
-pub async fn schema_delete(state: State<'_, AppState>, name: String) -> Result<bool> {
-    state.0.db().delete_schema(&name).await
+pub async fn note_update(state: State<'_, AppState>, id: NoteId, text: String) -> Result<Note> {
+    state.0.db().update_note(id, &text).await
+}
+
+/// Soft-delete (move to the trash).
+#[tauri::command]
+pub async fn note_delete(state: State<'_, AppState>, id: NoteId) -> Result<Note> {
+    state.0.db().delete_note(id).await
 }
 
 #[tauri::command]
-pub async fn schema_list(state: State<'_, AppState>) -> Result<Vec<String>> {
-    state.0.db().list_schemas().await
+pub async fn note_restore(state: State<'_, AppState>, id: NoteId) -> Result<Note> {
+    state.0.db().restore_note(id).await
 }
 
-// ----- entities ----------------------------------------------------------
-
-/// Create an entity named `name` (`outer::inner::name`). With no `name`, one
-/// is generated inside `namespace` (the root if that is missing too).
+/// Delete for good, with its reminders.
 #[tauri::command]
-pub async fn entity_create(
-    state: State<'_, AppState>,
-    name: Option<String>,
-    namespace: Option<String>,
-    schema: Option<String>,
-    contents: Value,
-) -> Result<Entity> {
-    let db = state.0.db();
-    match name {
-        Some(name) => db.create(&name, schema.as_deref(), contents).await,
-        None => {
-            db.create_in(namespace.as_deref(), schema.as_deref(), contents)
-                .await
-        }
-    }
+pub async fn note_purge(state: State<'_, AppState>, id: NoteId) -> Result<bool> {
+    state.0.db().purge_note(id).await
+}
+
+/// Empty the trash.
+#[tauri::command]
+pub async fn note_purge_deleted(state: State<'_, AppState>) -> Result<u64> {
+    state.0.db().purge_deleted().await
+}
+
+/// A page of notes, newest first: `query` is `{ deleted?, offset?, limit? }`.
+#[tauri::command]
+pub async fn note_list(state: State<'_, AppState>, query: Option<NoteQuery>) -> Result<Page<Note>> {
+    state.0.db().list_notes(&query.unwrap_or_default()).await
 }
 
 #[tauri::command]
-pub async fn entity_get(state: State<'_, AppState>, name: String) -> Result<Option<Entity>> {
-    state.0.db().get(&name).await
-}
-
-#[tauri::command]
-pub async fn entity_set(state: State<'_, AppState>, name: String, contents: Value) -> Result<Entity> {
-    state.0.db().set_contents(&name, contents).await
-}
-
-#[tauri::command]
-pub async fn entity_get_field(
-    state: State<'_, AppState>,
-    name: String,
-    path: String,
-) -> Result<Option<Value>> {
-    state.0.db().get_field(&name, &path).await
-}
-
-#[tauri::command]
-pub async fn entity_set_field(
-    state: State<'_, AppState>,
-    name: String,
-    path: String,
-    value: Value,
-) -> Result<Entity> {
-    state.0.db().set_field(&name, &path, value).await
-}
-
-#[tauri::command]
-pub async fn entity_remove_field(
-    state: State<'_, AppState>,
-    name: String,
-    path: String,
-) -> Result<Entity> {
-    state.0.db().remove_field(&name, &path).await
-}
-
-#[tauri::command]
-pub async fn entity_merge_upsert(
-    state: State<'_, AppState>,
-    name: String,
-    schema: Option<String>,
-    patch: Value,
-) -> Result<Entity> {
-    state.0.db().merge_upsert(&name, schema.as_deref(), patch).await
-}
-
-#[tauri::command]
-pub async fn entity_exists(state: State<'_, AppState>, name: String) -> Result<bool> {
-    state.0.db().exists(&name).await
-}
-
-#[tauri::command]
-pub async fn entity_delete(state: State<'_, AppState>, name: String) -> Result<bool> {
-    state.0.db().delete(&name).await
-}
-
-#[tauri::command]
-pub async fn entity_verify(state: State<'_, AppState>, name: String) -> Result<()> {
-    state.0.db().verify(&name).await
-}
-
-#[tauri::command]
-pub async fn entity_list(
-    state: State<'_, AppState>,
-    query: Option<ListQuery>,
-) -> Result<Page<Entity>> {
-    state.0.db().list(&query.unwrap_or_default()).await
-}
-
-#[tauri::command]
-pub async fn entity_search(
+pub async fn note_search(
     state: State<'_, AppState>,
     text: String,
-    query: Option<ListQuery>,
-) -> Result<Page<SearchHit>> {
-    state.0.db().search(&text, &query.unwrap_or_default()).await
+    query: Option<NoteQuery>,
+) -> Result<Page<NoteHit>> {
+    state
+        .0
+        .db()
+        .search_notes(&text, &query.unwrap_or_default())
+        .await
+}
+
+// ----- reminders ---------------------------------------------------------
+
+#[tauri::command]
+pub async fn reminder_add(
+    state: State<'_, AppState>,
+    note_id: NoteId,
+    remind_at: i64,
+) -> Result<Reminder> {
+    state.0.db().add_reminder(note_id, remind_at).await
+}
+
+#[tauri::command]
+pub async fn reminder_list(state: State<'_, AppState>, note_id: NoteId) -> Result<Vec<Reminder>> {
+    state.0.db().reminders_for(note_id).await
+}
+
+#[tauri::command]
+pub async fn reminder_update(
+    state: State<'_, AppState>,
+    id: ReminderId,
+    remind_at: i64,
+) -> Result<Reminder> {
+    state.0.db().update_reminder(id, remind_at).await
+}
+
+#[tauri::command]
+pub async fn reminder_delete(state: State<'_, AppState>, id: ReminderId) -> Result<bool> {
+    state.0.db().delete_reminder(id).await
+}
+
+// ----- settings ----------------------------------------------------------
+
+#[tauri::command]
+pub async fn settings_get(state: State<'_, AppState>) -> Result<Settings> {
+    state.0.db().get_settings().await
+}
+
+/// Merge `patch` into the settings (JSON Merge Patch) and return the result.
+#[tauri::command]
+pub async fn settings_update(state: State<'_, AppState>, patch: Value) -> Result<Settings> {
+    state.0.db().update_settings(patch).await
+}
+
+#[tauri::command]
+pub async fn settings_reset(state: State<'_, AppState>) -> Result<Settings> {
+    state.0.db().reset_settings().await
 }
 
 // ----- llm ---------------------------------------------------------------

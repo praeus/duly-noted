@@ -1,6 +1,6 @@
 [package]
 name = "app-core"
-description = "Services shared by apps built from the template: database + search, LLM and transcription"
+description = "Local services of Duly Noted: notes database with search, LLM and transcription"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -22,7 +22,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 libsql = { version = "0.10", default-features = false, features = ["core"] }
-jsonschema = { version = "0.66", default-features = false }
 json-patch = "4"
 uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }

@@ -1,4 +1,4 @@
-package com.praeus.templateapp
+package com.praeus.dulynoted
 
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge

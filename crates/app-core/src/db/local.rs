@@ -1,79 +1,89 @@
 //! [`DBManager`] on a local libSQL (SQLite) database.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use libsql::{params, Connection, Database, Row, TransactionBehavior, Value as SqlValue};
-use serde_json::Value;
+use libsql::{params, Connection, Database, Row, TransactionBehavior};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 
 use super::{
-    path, DBManager, Entity, FilterOp, ListQuery, Page, SearchHit, SortDirection, SortKey,
-    MAX_PAGE_SIZE,
+    DBManager, DeletedFilter, DueReminder, Note, NoteHit, NoteId, NoteQuery, Page, Reminder,
+    ReminderId, MAX_PAGE_SIZE,
 };
-use crate::name::validate_namespace;
-use crate::{EntityName, Error, Result};
+use crate::{Error, Result, Settings};
 
-const MIGRATION: &str = r#"
-CREATE TABLE IF NOT EXISTS schema (
-    name       TEXT PRIMARY KEY NOT NULL,
-    schema     TEXT NOT NULL CHECK (json_valid(schema)),
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+/// Schema versions, in order. `PRAGMA user_version` records how many have
+/// been applied; append new ones, never edit old ones.
+const MIGRATIONS: &[&str] = &[r#"
+-- AUTOINCREMENT so a purged note's id is never reused: a notification that
+-- is still on screen must not open a different note.
+CREATE TABLE note (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    text        TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    modified_at INTEGER NOT NULL,
+    notified_at INTEGER,
+    deleted     INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1))
 );
+CREATE INDEX note_modified_idx ON note(deleted, modified_at DESC, id DESC);
+CREATE INDEX note_notified_idx ON note(deleted, notified_at);
 
--- `name` is the full `outer::inner::name`; `namespace` is the part before
--- the last `::` ('' at the root), kept for namespace queries.
-CREATE TABLE IF NOT EXISTS entity (
-    name       TEXT PRIMARY KEY NOT NULL,
-    namespace  TEXT NOT NULL,
-    schema     TEXT REFERENCES schema(name) ON UPDATE CASCADE ON DELETE RESTRICT,
-    contents   TEXT NOT NULL CHECK (json_valid(contents)),
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS entity_schema_idx ON entity(schema);
-CREATE INDEX IF NOT EXISTS entity_namespace_idx ON entity(namespace);
-
--- Full-text index over every string value in an entity's document, kept in
--- step with `entity` by the triggers below. Its rowid is the entity's rowid.
-CREATE VIRTUAL TABLE IF NOT EXISTS entity_fts USING fts5(
+-- Full-text index over the note text. External content: the text lives only
+-- in `note`, and these triggers keep the index in step with it.
+CREATE VIRTUAL TABLE note_fts USING fts5(
     text,
+    content = 'note',
+    content_rowid = 'id',
     tokenize = 'unicode61 remove_diacritics 2'
 );
-
-CREATE TRIGGER IF NOT EXISTS entity_fts_insert AFTER INSERT ON entity BEGIN
-    INSERT INTO entity_fts(rowid, text)
-    SELECT new.rowid, coalesce(group_concat(value, ' '), '')
-    FROM json_tree(new.contents) WHERE type = 'text';
+CREATE TRIGGER note_fts_insert AFTER INSERT ON note BEGIN
+    INSERT INTO note_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER note_fts_update AFTER UPDATE OF text ON note BEGIN
+    INSERT INTO note_fts(note_fts, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO note_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER note_fts_delete AFTER DELETE ON note BEGIN
+    INSERT INTO note_fts(note_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
 
-CREATE TRIGGER IF NOT EXISTS entity_fts_update AFTER UPDATE OF contents ON entity BEGIN
-    DELETE FROM entity_fts WHERE rowid = old.rowid;
-    INSERT INTO entity_fts(rowid, text)
-    SELECT new.rowid, coalesce(group_concat(value, ' '), '')
-    FROM json_tree(new.contents) WHERE type = 'text';
-END;
+CREATE TABLE reminder (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_id     INTEGER NOT NULL REFERENCES note(id) ON DELETE CASCADE,
+    remind_at   INTEGER NOT NULL,
+    notified_at INTEGER,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX reminder_note_idx ON reminder(note_id, remind_at);
+CREATE INDEX reminder_pending_idx ON reminder(remind_at) WHERE notified_at IS NULL;
 
-CREATE TRIGGER IF NOT EXISTS entity_fts_delete AFTER DELETE ON entity BEGIN
-    DELETE FROM entity_fts WHERE rowid = old.rowid;
-END;
-"#;
+-- One row per settings section (`llm`, `transcription`, `nudge`).
+CREATE TABLE setting (
+    key        TEXT PRIMARY KEY NOT NULL,
+    value      TEXT NOT NULL CHECK (json_valid(value)),
+    updated_at INTEGER NOT NULL
+);
+"#];
 
-const ENTITY_COLUMNS: &str = "e.name, e.schema, e.contents, e.created_at, e.updated_at";
+const NOTE_COLUMNS: &str = "n.id, n.text, n.created_at, n.modified_at, n.notified_at, n.deleted";
+/// `NOTE_COLUMNS` unqualified, for RETURNING.
+const NOTE_FIELDS: &str = "id, text, created_at, modified_at, notified_at, deleted";
+const NOTE_COLUMN_COUNT: i32 = 6;
+const REMINDER_COLUMNS: &str = "r.id, r.note_id, r.remind_at, r.notified_at, r.created_at";
+const REMINDER_FIELDS: &str = "id, note_id, remind_at, notified_at, created_at";
+const REMINDER_COLUMN_COUNT: i32 = 5;
 
 /// Local libSQL-backed [`DBManager`].
 ///
 /// Statements run on one connection behind an async mutex, so every method is
-/// atomic with respect to the others. Read-modify-write methods (`set_field`,
-/// `merge_upsert`, ...) also run inside an immediate transaction, which keeps
-/// them atomic against other processes using the same file.
+/// atomic with respect to the others. Methods that take more than one
+/// statement also run inside an immediate transaction, which keeps them
+/// atomic against other processes using the same file.
 pub struct LocalDBManager {
     conn: Mutex<Connection>,
-    validators: RwLock<HashMap<String, Arc<jsonschema::Validator>>>,
     // Keeps the database open for the connection's lifetime.
     _db: Database,
 }
@@ -104,320 +114,165 @@ impl LocalDBManager {
         }
         conn.query("PRAGMA busy_timeout = 5000", ()).await?;
         conn.execute("PRAGMA foreign_keys = ON", ()).await?;
-        conn.execute_batch(MIGRATION).await?;
+        migrate(&conn).await?;
         Ok(Self {
             conn: Mutex::new(conn),
-            validators: RwLock::new(HashMap::new()),
             _db: db,
         })
     }
 
-    /// The compiled validator for `name`, from cache or the `schema` table.
-    async fn validator(
+    /// Run a statement that returns at most one note.
+    async fn note_query(
         &self,
-        conn: &Connection,
-        name: &str,
-    ) -> Result<Arc<jsonschema::Validator>> {
-        if let Some(v) = self.validators.read().unwrap().get(name) {
-            return Ok(v.clone());
-        }
-        let schema = load_schema(conn, name)
-            .await?
-            .ok_or_else(|| Error::SchemaNotFound(name.to_owned()))?;
-        let validator = Arc::new(compile(&schema)?);
-        self.validators
-            .write()
-            .unwrap()
-            .insert(name.to_owned(), validator.clone());
-        Ok(validator)
-    }
-
-    async fn check(&self, conn: &Connection, schema: Option<&str>, contents: &Value) -> Result<()> {
-        match schema {
-            Some(name) => validate_with(&*self.validator(conn, name).await?, contents),
-            None => Ok(()),
-        }
-    }
-
-    async fn insert(
-        &self,
-        conn: &Connection,
-        name: &EntityName,
-        schema: Option<&str>,
-        contents: Value,
-    ) -> Result<Entity> {
-        self.check(conn, schema, &contents).await?;
-        let now = now_ms();
-        let text = serde_json::to_string(&contents)?;
-        let result = conn
-            .execute(
-                "INSERT INTO entity (name, namespace, schema, contents, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                params![
-                    name.as_str(),
-                    name.namespace().unwrap_or(""),
-                    schema,
-                    text,
-                    now
-                ],
-            )
-            .await;
-        match result {
-            Ok(_) => Ok(Entity {
-                name: name.clone(),
-                schema: schema.map(str::to_owned),
-                contents,
-                created_at: now,
-                updated_at: now,
-            }),
-            Err(e) if is_constraint(&e, "UNIQUE") || is_constraint(&e, "PRIMARY KEY") => {
-                Err(Error::AlreadyExists(name.to_string()))
-            }
-            Err(e) if is_constraint(&e, "FOREIGN KEY") => {
-                Err(Error::SchemaNotFound(schema.unwrap_or_default().to_owned()))
-            }
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    /// Validate and write a new document (and possibly schema) for an
-    /// existing entity.
-    async fn update(&self, conn: &Connection, mut entity: Entity) -> Result<Entity> {
-        self.check(conn, entity.schema.as_deref(), &entity.contents)
-            .await?;
-        entity.updated_at = now_ms().max(entity.updated_at);
-        let changed = conn
-            .execute(
-                "UPDATE entity SET schema = ?2, contents = ?3, updated_at = ?4 WHERE name = ?1",
-                params![
-                    entity.name.as_str(),
-                    entity.schema.as_deref(),
-                    serde_json::to_string(&entity.contents)?,
-                    entity.updated_at
-                ],
-            )
-            .await?;
-        if changed == 0 {
-            return Err(Error::NotFound(entity.name.to_string()));
-        }
-        Ok(entity)
-    }
-
-    /// Run a read-modify-write on one entity inside an immediate transaction.
-    async fn modify<F>(&self, name: &str, f: F) -> Result<Entity>
-    where
-        F: FnOnce(&mut Entity) -> Result<bool> + Send,
-    {
-        EntityName::parse(name)?;
+        sql: &str,
+        params: impl libsql::params::IntoParams,
+    ) -> Result<Option<Note>> {
         let conn = self.conn.lock().await;
+        let mut rows = conn.query(sql, params).await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(note_from_row(&row, 0)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Run a statement that returns at most one reminder.
+    async fn reminder_query(
+        &self,
+        sql: &str,
+        params: impl libsql::params::IntoParams,
+    ) -> Result<Option<Reminder>> {
+        let conn = self.conn.lock().await;
+        let mut rows = conn.query(sql, params).await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(reminder_from_row(&row, 0)?)),
+            None => Ok(None),
+        }
+    }
+}
+
+async fn migrate(conn: &Connection) -> Result<()> {
+    let mut rows = conn.query("PRAGMA user_version", ()).await?;
+    let version = match rows.next().await? {
+        Some(row) => row.get::<i64>(0)? as usize,
+        None => 0,
+    };
+    drop(rows);
+    if version > MIGRATIONS.len() {
+        return Err(Error::Db(format!(
+            "the database is at version {version}, newer than this app ({})",
+            MIGRATIONS.len()
+        )));
+    }
+    for (i, migration) in MIGRATIONS.iter().enumerate().skip(version) {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let mut entity = fetch(&tx, name)
-            .await?
-            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
-        let entity = if f(&mut entity)? {
-            self.update(&tx, entity).await?
-        } else {
-            entity
-        };
+        tx.execute_batch(migration).await?;
+        // PRAGMA takes no bound parameters.
+        tx.execute(&format!("PRAGMA user_version = {}", i + 1), ())
+            .await?;
         tx.commit().await?;
-        Ok(entity)
     }
+    Ok(())
 }
 
 #[async_trait]
 impl DBManager for LocalDBManager {
-    async fn put_schema(&self, name: &str, schema: Value) -> Result<()> {
-        if name.is_empty() {
-            return Err(Error::InvalidArgument("schema name is empty".into()));
-        }
-        let validator = Arc::new(compile(&schema)?);
+    // ----- notes ---------------------------------------------------------
+
+    async fn create_note(&self, text: &str) -> Result<Note> {
+        check_text(text)?;
         let now = now_ms();
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "INSERT INTO schema (name, schema, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)
-             ON CONFLICT(name) DO UPDATE SET schema = excluded.schema, updated_at = excluded.updated_at",
-            params![name, serde_json::to_string(&schema)?, now],
+        self.note_query(
+            &format!(
+                "INSERT INTO note (text, created_at, modified_at) VALUES (?1, ?2, ?2)
+                 RETURNING {NOTE_FIELDS}"
+            ),
+            params![text, now],
         )
-        .await?;
-        self.validators
-            .write()
-            .unwrap()
-            .insert(name.to_owned(), validator);
-        Ok(())
+        .await?
+        .ok_or_else(|| Error::Db("insert returned no row".into()))
     }
 
-    async fn get_schema(&self, name: &str) -> Result<Option<Value>> {
-        let conn = self.conn.lock().await;
-        load_schema(&conn, name).await
-    }
-
-    async fn delete_schema(&self, name: &str) -> Result<bool> {
-        let conn = self.conn.lock().await;
-        let deleted = conn
-            .execute("DELETE FROM schema WHERE name = ?1", [name])
-            .await
-            .map_err(|e| {
-                if is_constraint(&e, "FOREIGN KEY") {
-                    Error::InvalidArgument(format!("schema `{name}` is still used by entities"))
-                } else {
-                    e.into()
-                }
-            })?;
-        self.validators.write().unwrap().remove(name);
-        Ok(deleted > 0)
-    }
-
-    async fn list_schemas(&self) -> Result<Vec<String>> {
-        let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query("SELECT name FROM schema ORDER BY name", ())
-            .await?;
-        let mut names = Vec::new();
-        while let Some(row) = rows.next().await? {
-            names.push(row.get::<String>(0)?);
-        }
-        Ok(names)
-    }
-
-    async fn validate(&self, schema: &str, contents: &Value) -> Result<()> {
-        let conn = self.conn.lock().await;
-        self.check(&conn, Some(schema), contents).await
-    }
-
-    async fn verify(&self, name: &str) -> Result<()> {
-        EntityName::parse(name)?;
-        let conn = self.conn.lock().await;
-        let entity = fetch(&conn, name)
-            .await?
-            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
-        self.check(&conn, entity.schema.as_deref(), &entity.contents)
-            .await
-    }
-
-    async fn create(&self, name: &str, schema: Option<&str>, contents: Value) -> Result<Entity> {
-        let name = EntityName::parse(name)?;
-        let conn = self.conn.lock().await;
-        self.insert(&conn, &name, schema, contents).await
-    }
-
-    async fn create_in(
-        &self,
-        namespace: Option<&str>,
-        schema: Option<&str>,
-        contents: Value,
-    ) -> Result<Entity> {
-        let name = EntityName::new(namespace, &uuid::Uuid::new_v4().to_string())?;
-        let conn = self.conn.lock().await;
-        self.insert(&conn, &name, schema, contents).await
-    }
-
-    async fn get(&self, name: &str) -> Result<Option<Entity>> {
-        EntityName::parse(name)?;
-        let conn = self.conn.lock().await;
-        fetch(&conn, name).await
-    }
-
-    async fn get_contents(&self, name: &str) -> Result<Option<Value>> {
-        Ok(self.get(name).await?.map(|e| e.contents))
-    }
-
-    async fn set_contents(&self, name: &str, contents: Value) -> Result<Entity> {
-        self.modify(name, |entity| {
-            entity.contents = contents;
-            Ok(true)
-        })
+    async fn get_note(&self, id: NoteId) -> Result<Option<Note>> {
+        self.note_query(
+            &format!("SELECT {NOTE_COLUMNS} FROM note n WHERE n.id = ?1"),
+            [id],
+        )
         .await
     }
 
-    async fn get_field(&self, name: &str, field: &str) -> Result<Option<Value>> {
-        let segments = path::parse(field)?;
-        let entity = self
-            .get(name)
-            .await?
-            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
-        Ok(path::get(&entity.contents, &segments).cloned())
+    async fn update_note(&self, id: NoteId, text: &str) -> Result<Note> {
+        check_text(text)?;
+        // max() keeps modified_at from going backwards if the clock does.
+        self.note_query(
+            &format!(
+                "UPDATE note SET text = ?2, modified_at = max(?3, modified_at)
+                 WHERE id = ?1 RETURNING {NOTE_FIELDS}"
+            ),
+            params![id, text, now_ms()],
+        )
+        .await?
+        .ok_or_else(|| note_not_found(id))
     }
 
-    async fn set_field(&self, name: &str, field: &str, value: Value) -> Result<Entity> {
-        let segments = path::parse(field)?;
-        self.modify(name, |entity| {
-            path::set(&mut entity.contents, &segments, value, field)?;
-            Ok(true)
-        })
-        .await
+    async fn delete_note(&self, id: NoteId) -> Result<Note> {
+        self.note_query(
+            &format!("UPDATE note SET deleted = 1 WHERE id = ?1 RETURNING {NOTE_FIELDS}"),
+            [id],
+        )
+        .await?
+        .ok_or_else(|| note_not_found(id))
     }
 
-    async fn remove_field(&self, name: &str, field: &str) -> Result<Entity> {
-        let segments = path::parse(field)?;
-        self.modify(name, |entity| path::remove(&mut entity.contents, &segments, field))
-            .await
+    async fn restore_note(&self, id: NoteId) -> Result<Note> {
+        self.note_query(
+            &format!("UPDATE note SET deleted = 0 WHERE id = ?1 RETURNING {NOTE_FIELDS}"),
+            [id],
+        )
+        .await?
+        .ok_or_else(|| note_not_found(id))
     }
 
-    async fn merge_upsert(&self, name: &str, schema: Option<&str>, patch: Value) -> Result<Entity> {
-        let name = EntityName::parse(name)?;
+    async fn purge_note(&self, id: NoteId) -> Result<bool> {
         let conn = self.conn.lock().await;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let entity = match fetch(&tx, name.as_str()).await? {
-            Some(mut entity) => {
-                json_patch::merge(&mut entity.contents, &patch);
-                if let Some(schema) = schema {
-                    entity.schema = Some(schema.to_owned());
-                }
-                self.update(&tx, entity).await?
-            }
-            None => {
-                // Merging into an empty document drops the patch's nulls.
-                let mut contents = Value::Null;
-                json_patch::merge(&mut contents, &patch);
-                self.insert(&tx, &name, schema, contents).await?
-            }
-        };
-        tx.commit().await?;
-        Ok(entity)
+        Ok(conn.execute("DELETE FROM note WHERE id = ?1", [id]).await? > 0)
     }
 
-    async fn exists(&self, name: &str) -> Result<bool> {
-        EntityName::parse(name)?;
+    async fn purge_deleted(&self) -> Result<u64> {
         let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query("SELECT 1 FROM entity WHERE name = ?1", [name])
-            .await?;
-        Ok(rows.next().await?.is_some())
+        Ok(conn
+            .execute("DELETE FROM note WHERE deleted = 1", ())
+            .await?)
     }
 
-    async fn delete(&self, name: &str) -> Result<bool> {
-        EntityName::parse(name)?;
-        let conn = self.conn.lock().await;
-        Ok(conn.execute("DELETE FROM entity WHERE name = ?1", [name]).await? > 0)
+    async fn mark_note_notified(&self, id: NoteId, at: i64) -> Result<Note> {
+        self.note_query(
+            &format!("UPDATE note SET notified_at = ?2 WHERE id = ?1 RETURNING {NOTE_FIELDS}"),
+            [id, at],
+        )
+        .await?
+        .ok_or_else(|| note_not_found(id))
     }
 
-    async fn list(&self, query: &ListQuery) -> Result<Page<Entity>> {
-        let mut sql = Sql::default();
-        sql.where_clause(query)?;
-        let where_params = sql.params.clone();
-        let order = sql.order_by(query, false)?;
+    async fn list_notes(&self, query: &NoteQuery) -> Result<Page<Note>> {
         let limit = page_size(query.limit)?;
-
+        let where_ = deleted_clause(query.deleted, "WHERE");
         let conn = self.conn.lock().await;
-        let total = count(
-            &conn,
-            &format!("SELECT count(*) FROM entity e {}", sql.where_),
-            where_params,
-        )
-        .await?;
-
-        let select = format!(
-            "SELECT {ENTITY_COLUMNS} FROM entity e {} ORDER BY {order} LIMIT {limit} OFFSET {}",
-            sql.where_, query.offset
-        );
-        let mut rows = conn.query(&select, sql.params).await?;
+        let total = count(&conn, &format!("SELECT count(*) FROM note n {where_}"), ()).await?;
+        let mut rows = conn
+            .query(
+                &format!(
+                    "SELECT {NOTE_COLUMNS} FROM note n {where_}
+                     ORDER BY n.modified_at DESC, n.id DESC LIMIT {limit} OFFSET {}",
+                    query.offset
+                ),
+                (),
+            )
+            .await?;
         let mut items = Vec::new();
         while let Some(row) = rows.next().await? {
-            items.push(entity_from_row(&row)?);
+            items.push(note_from_row(&row, 0)?);
         }
         Ok(Page {
             items,
@@ -427,39 +282,36 @@ impl DBManager for LocalDBManager {
         })
     }
 
-    async fn search(&self, text: &str, query: &ListQuery) -> Result<Page<SearchHit>> {
+    async fn search_notes(&self, text: &str, query: &NoteQuery) -> Result<Page<NoteHit>> {
         let fts = fts_query(text)
             .ok_or_else(|| Error::InvalidArgument("search text has no words".into()))?;
-        let mut sql = Sql::default();
-        sql.params.push(SqlValue::Text(fts));
-        sql.where_ = "WHERE entity_fts MATCH ?".into();
-        sql.where_clause(query)?;
-        let where_params = sql.params.clone();
-        let order = sql.order_by(query, true)?;
         let limit = page_size(query.limit)?;
-        let from = "FROM entity_fts JOIN entity e ON e.rowid = entity_fts.rowid";
-
-        let conn = self.conn.lock().await;
-        let total = count(
-            &conn,
-            &format!("SELECT count(*) {from} {}", sql.where_),
-            where_params,
-        )
-        .await?;
-
-        let select = format!(
-            "SELECT {ENTITY_COLUMNS}, bm25(entity_fts) AS rank,
-                    snippet(entity_fts, 0, '[', ']', '…', 16)
-             {from} {} ORDER BY {order} LIMIT {limit} OFFSET {}",
-            sql.where_, query.offset
+        let from = format!(
+            "FROM note_fts JOIN note n ON n.id = note_fts.rowid
+             WHERE note_fts MATCH ?1 {}",
+            deleted_clause(query.deleted, "AND")
         );
-        let mut rows = conn.query(&select, sql.params).await?;
+        let conn = self.conn.lock().await;
+        let total = count(&conn, &format!("SELECT count(*) {from}"), [fts.as_str()]).await?;
+        let mut rows = conn
+            .query(
+                &format!(
+                    "SELECT {NOTE_COLUMNS}, bm25(note_fts) AS score,
+                            snippet(note_fts, 0, '[', ']', '…', 16)
+                     {from}
+                     ORDER BY score ASC, n.modified_at DESC, n.id DESC
+                     LIMIT {limit} OFFSET {}",
+                    query.offset
+                ),
+                [fts.as_str()],
+            )
+            .await?;
         let mut items = Vec::new();
         while let Some(row) = rows.next().await? {
-            items.push(SearchHit {
-                entity: entity_from_row(&row)?,
-                rank: row.get::<f64>(5)?,
-                snippet: row.get::<String>(6)?,
+            items.push(NoteHit {
+                note: note_from_row(&row, 0)?,
+                rank: row.get::<f64>(NOTE_COLUMN_COUNT)?,
+                snippet: row.get::<String>(NOTE_COLUMN_COUNT + 1)?,
             });
         }
         Ok(Page {
@@ -469,138 +321,278 @@ impl DBManager for LocalDBManager {
             limit,
         })
     }
+
+    async fn sample_notes(&self, count: u32, window: u32) -> Result<Vec<Note>> {
+        if count == 0 || window == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().await;
+        let mut rows = conn
+            .query(
+                &format!(
+                    "SELECT * FROM (
+                         SELECT {NOTE_COLUMNS} FROM note n WHERE n.deleted = 0
+                         ORDER BY n.modified_at DESC, n.id DESC LIMIT ?1
+                     ) ORDER BY random() LIMIT ?2"
+                ),
+                [window as i64, count as i64],
+            )
+            .await?;
+        let mut notes = Vec::new();
+        while let Some(row) = rows.next().await? {
+            notes.push(note_from_row(&row, 0)?);
+        }
+        notes.sort_by_key(|n| std::cmp::Reverse((n.modified_at, n.id)));
+        Ok(notes)
+    }
+
+    async fn nudge_candidate(&self, quiet_since: i64) -> Result<Option<Note>> {
+        self.note_query(
+            &format!(
+                "SELECT {NOTE_COLUMNS} FROM note n
+                 WHERE n.deleted = 0 AND (n.notified_at IS NULL OR n.notified_at < ?1)
+                 ORDER BY random() LIMIT 1"
+            ),
+            [quiet_since],
+        )
+        .await
+    }
+
+    // ----- reminders -----------------------------------------------------
+
+    async fn add_reminder(&self, note_id: NoteId, remind_at: i64) -> Result<Reminder> {
+        let result = self
+            .reminder_query(
+                &format!(
+                    "INSERT INTO reminder (note_id, remind_at, created_at) VALUES (?1, ?2, ?3)
+                     RETURNING {REMINDER_FIELDS}"
+                ),
+                [note_id, remind_at, now_ms()],
+            )
+            .await;
+        match result {
+            Ok(Some(reminder)) => Ok(reminder),
+            Ok(None) => Err(Error::Db("insert returned no row".into())),
+            Err(Error::Db(msg)) if msg.contains("FOREIGN KEY") => Err(note_not_found(note_id)),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn get_reminder(&self, id: ReminderId) -> Result<Option<Reminder>> {
+        self.reminder_query(
+            &format!("SELECT {REMINDER_COLUMNS} FROM reminder r WHERE r.id = ?1"),
+            [id],
+        )
+        .await
+    }
+
+    async fn reminders_for(&self, note_id: NoteId) -> Result<Vec<Reminder>> {
+        let conn = self.conn.lock().await;
+        let mut rows = conn
+            .query(
+                &format!(
+                    "SELECT {REMINDER_COLUMNS} FROM reminder r WHERE r.note_id = ?1
+                     ORDER BY r.remind_at, r.id"
+                ),
+                [note_id],
+            )
+            .await?;
+        let mut reminders = Vec::new();
+        while let Some(row) = rows.next().await? {
+            reminders.push(reminder_from_row(&row, 0)?);
+        }
+        Ok(reminders)
+    }
+
+    async fn update_reminder(&self, id: ReminderId, remind_at: i64) -> Result<Reminder> {
+        self.reminder_query(
+            &format!(
+                "UPDATE reminder SET remind_at = ?2, notified_at = NULL WHERE id = ?1
+                 RETURNING {REMINDER_FIELDS}"
+            ),
+            [id, remind_at],
+        )
+        .await?
+        .ok_or_else(|| reminder_not_found(id))
+    }
+
+    async fn delete_reminder(&self, id: ReminderId) -> Result<bool> {
+        let conn = self.conn.lock().await;
+        Ok(conn
+            .execute("DELETE FROM reminder WHERE id = ?1", [id])
+            .await?
+            > 0)
+    }
+
+    async fn due_reminders(&self, now: i64) -> Result<Vec<DueReminder>> {
+        let conn = self.conn.lock().await;
+        let mut rows = conn
+            .query(
+                &format!(
+                    "SELECT {REMINDER_COLUMNS}, {NOTE_COLUMNS}
+                     FROM reminder r JOIN note n ON n.id = r.note_id
+                     WHERE r.notified_at IS NULL AND r.remind_at <= ?1 AND n.deleted = 0
+                     ORDER BY r.remind_at, r.id"
+                ),
+                [now],
+            )
+            .await?;
+        let mut due = Vec::new();
+        while let Some(row) = rows.next().await? {
+            due.push(DueReminder {
+                reminder: reminder_from_row(&row, 0)?,
+                note: note_from_row(&row, REMINDER_COLUMN_COUNT)?,
+            });
+        }
+        Ok(due)
+    }
+
+    async fn next_reminder_at(&self) -> Result<Option<i64>> {
+        let conn = self.conn.lock().await;
+        let mut rows = conn
+            .query(
+                "SELECT min(r.remind_at) FROM reminder r JOIN note n ON n.id = r.note_id
+                 WHERE r.notified_at IS NULL AND n.deleted = 0",
+                (),
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => Ok(row.get::<Option<i64>>(0)?),
+            None => Ok(None),
+        }
+    }
+
+    async fn mark_reminder_notified(&self, id: ReminderId, at: i64) -> Result<Reminder> {
+        let conn = self.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let mut rows = tx
+            .query(
+                &format!(
+                    "UPDATE reminder SET notified_at = ?2 WHERE id = ?1
+                     RETURNING {REMINDER_FIELDS}"
+                ),
+                [id, at],
+            )
+            .await?;
+        let reminder = match rows.next().await? {
+            Some(row) => reminder_from_row(&row, 0)?,
+            None => return Err(reminder_not_found(id)),
+        };
+        drop(rows);
+        tx.execute(
+            "UPDATE note SET notified_at = ?2 WHERE id = ?1",
+            [reminder.note_id, at],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(reminder)
+    }
+
+    // ----- settings ------------------------------------------------------
+
+    async fn get_settings(&self) -> Result<Settings> {
+        let conn = self.conn.lock().await;
+        load_settings(&conn).await
+    }
+
+    async fn update_settings(&self, patch: Value) -> Result<Settings> {
+        if !patch.is_object() {
+            return Err(Error::InvalidArgument(
+                "a settings patch must be a JSON object".into(),
+            ));
+        }
+        let conn = self.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let mut merged = serde_json::to_value(load_settings(&tx).await?)?;
+        json_patch::merge(&mut merged, &patch);
+        let mut settings: Settings = serde_json::from_value(merged)
+            .map_err(|e| Error::InvalidArgument(format!("invalid settings: {e}")))?;
+        settings.validate()?;
+
+        let Value::Object(sections) = serde_json::to_value(&settings)? else {
+            unreachable!("Settings serializes as an object");
+        };
+        let now = now_ms();
+        for (key, value) in sections {
+            tx.execute(
+                "INSERT INTO setting (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                                                updated_at = excluded.updated_at",
+                params![key, serde_json::to_string(&value)?, now],
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(settings)
+    }
+
+    async fn reset_settings(&self) -> Result<Settings> {
+        let conn = self.conn.lock().await;
+        conn.execute("DELETE FROM setting", ()).await?;
+        Ok(Settings::default())
+    }
 }
 
-/// A WHERE clause and its bound parameters, built up from a [`ListQuery`].
-#[derive(Default)]
-struct Sql {
-    where_: String,
-    params: Vec<SqlValue>,
+/// The stored settings. A section that no longer parses (say, written by a
+/// newer version) is logged and replaced by its defaults rather than failing:
+/// the app must always be able to start.
+async fn load_settings(conn: &Connection) -> Result<Settings> {
+    let mut rows = conn.query("SELECT key, value FROM setting", ()).await?;
+    let mut stored = Map::new();
+    while let Some(row) = rows.next().await? {
+        stored.insert(
+            row.get::<String>(0)?,
+            serde_json::from_str(&row.get::<String>(1)?)?,
+        );
+    }
+    let mut settings = Settings {
+        llm: section(&mut stored, "llm"),
+        transcription: section(&mut stored, "transcription"),
+        nudge: section(&mut stored, "nudge"),
+    };
+    if let Err(e) = settings.validate() {
+        tracing::warn!("stored settings are invalid ({e}); using the defaults");
+        settings = Settings::default();
+    }
+    Ok(settings)
 }
 
-impl Sql {
-    fn and(&mut self, condition: &str) {
-        self.where_.push_str(if self.where_.is_empty() {
-            "WHERE "
-        } else {
-            " AND "
-        });
-        self.where_.push_str(condition);
+fn section<T: DeserializeOwned + Default>(stored: &mut Map<String, Value>, key: &str) -> T {
+    match stored.remove(key) {
+        None => T::default(),
+        Some(value) => serde_json::from_value(value).unwrap_or_else(|e| {
+            tracing::warn!("stored `{key}` settings are invalid ({e}); using the defaults");
+            T::default()
+        }),
     }
+}
 
-    fn json_path(&mut self, field: &str) -> Result<()> {
-        let segments = path::parse(field)?;
-        self.params
-            .push(SqlValue::Text(path::to_sqlite(&segments, field)?));
-        Ok(())
+fn check_text(text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        return Err(Error::InvalidArgument("a note needs some text".into()));
     }
+    Ok(())
+}
 
-    fn where_clause(&mut self, query: &ListQuery) -> Result<()> {
-        if let Some(namespace) = &query.namespace {
-            validate_namespace(namespace)?;
-            if query.nested && namespace.is_empty() {
-                // Everything is within the root namespace.
-            } else if query.nested {
-                self.and("(e.namespace = ? OR e.namespace LIKE ? ESCAPE '\\')");
-                self.params.push(SqlValue::Text(namespace.clone()));
-                self.params
-                    .push(SqlValue::Text(format!("{}::%", like_escape(namespace))));
-            } else {
-                self.and("e.namespace = ?");
-                self.params.push(SqlValue::Text(namespace.clone()));
-            }
-        }
-        if let Some(schema) = &query.schema {
-            self.and("e.schema = ?");
-            self.params.push(SqlValue::Text(schema.clone()));
-        }
-        for filter in &query.filters {
-            let field = "json_extract(e.contents, ?)";
-            match filter.op {
-                FilterOp::Exists => {
-                    self.and(&format!("{field} IS NOT NULL"));
-                    self.json_path(&filter.path)?;
-                }
-                FilterOp::Contains | FilterOp::StartsWith => {
-                    let needle = match &filter.value {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    };
-                    let escaped = like_escape(&needle);
-                    let pattern = if filter.op == FilterOp::Contains {
-                        format!("%{escaped}%")
-                    } else {
-                        format!("{escaped}%")
-                    };
-                    self.and(&format!("{field} LIKE ? ESCAPE '\\'"));
-                    self.json_path(&filter.path)?;
-                    self.params.push(SqlValue::Text(pattern));
-                }
-                op => {
-                    if filter.value.is_null() {
-                        let condition = match op {
-                            FilterOp::Eq => "IS NULL",
-                            FilterOp::Ne => "IS NOT NULL",
-                            _ => {
-                                return Err(Error::InvalidArgument(format!(
-                                    "cannot compare `{}` with null using {op:?}",
-                                    filter.path
-                                )))
-                            }
-                        };
-                        self.and(&format!("{field} {condition}"));
-                        self.json_path(&filter.path)?;
-                        continue;
-                    }
-                    let sym = match op {
-                        FilterOp::Eq => "=",
-                        FilterOp::Ne => "IS NOT",
-                        FilterOp::Lt => "<",
-                        FilterOp::Lte => "<=",
-                        FilterOp::Gt => ">",
-                        FilterOp::Gte => ">=",
-                        _ => unreachable!(),
-                    };
-                    self.and(&format!("{field} {sym} ?"));
-                    self.json_path(&filter.path)?;
-                    self.params.push(json_to_sql(&filter.value));
-                }
-            }
-        }
-        Ok(())
-    }
+fn note_not_found(id: NoteId) -> Error {
+    Error::NotFound(format!("note {id}"))
+}
 
-    /// ORDER BY terms. Field sorts bind parameters, so call this after
-    /// `where_clause` (ORDER BY comes later in the statement).
-    fn order_by(&mut self, query: &ListQuery, search: bool) -> Result<String> {
-        let mut terms = Vec::new();
-        for sort in &query.sort {
-            let dir = match sort.direction {
-                SortDirection::Asc => "ASC",
-                SortDirection::Desc => "DESC",
-            };
-            let expr = match &sort.key {
-                SortKey::Name => "e.name".to_owned(),
-                SortKey::CreatedAt => "e.created_at".to_owned(),
-                SortKey::UpdatedAt => "e.updated_at".to_owned(),
-                SortKey::Rank if search => "rank".to_owned(),
-                SortKey::Rank => {
-                    return Err(Error::InvalidArgument(
-                        "sorting by rank needs a search".into(),
-                    ))
-                }
-                SortKey::Field(field) => {
-                    self.json_path(field)?;
-                    "json_extract(e.contents, ?)".to_owned()
-                }
-            };
-            terms.push(format!("{expr} {dir}"));
-        }
-        if search && query.sort.is_empty() {
-            terms.push("rank ASC".to_owned());
-        }
-        terms.push("e.name ASC".to_owned());
-        Ok(terms.join(", "))
+fn reminder_not_found(id: ReminderId) -> Error {
+    Error::NotFound(format!("reminder {id}"))
+}
+
+/// The SQL condition for a [`DeletedFilter`], after `keyword` (`WHERE` or
+/// `AND`), or nothing.
+fn deleted_clause(filter: DeletedFilter, keyword: &str) -> String {
+    match filter {
+        DeletedFilter::Exclude => format!("{keyword} n.deleted = 0"),
+        DeletedFilter::Only => format!("{keyword} n.deleted = 1"),
+        DeletedFilter::Include => String::new(),
     }
 }
 
@@ -627,97 +619,38 @@ fn fts_query(text: &str) -> Option<String> {
     Some(format!("{}*", words.join(" ")))
 }
 
-fn like_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
-fn json_to_sql(value: &Value) -> SqlValue {
-    match value {
-        Value::Null => SqlValue::Null,
-        // json_extract returns JSON booleans as 1 / 0.
-        Value::Bool(b) => SqlValue::Integer(*b as i64),
-        Value::Number(n) => match n.as_i64() {
-            Some(i) => SqlValue::Integer(i),
-            None => SqlValue::Real(n.as_f64().unwrap_or(f64::NAN)),
-        },
-        Value::String(s) => SqlValue::Text(s.clone()),
-        // json_extract returns objects and arrays as minified JSON text.
-        other => SqlValue::Text(other.to_string()),
-    }
-}
-
-async fn count(conn: &Connection, sql: &str, params: Vec<SqlValue>) -> Result<u64> {
+async fn count(
+    conn: &Connection,
+    sql: &str,
+    params: impl libsql::params::IntoParams,
+) -> Result<u64> {
     let mut rows = conn.query(sql, params).await?;
     let row = rows.next().await?.expect("count(*) returns a row");
     Ok(row.get::<i64>(0)? as u64)
 }
 
-async fn fetch(conn: &Connection, name: &str) -> Result<Option<Entity>> {
-    let mut rows = conn
-        .query(
-            &format!("SELECT {ENTITY_COLUMNS} FROM entity e WHERE e.name = ?1"),
-            [name],
-        )
-        .await?;
-    match rows.next().await? {
-        Some(row) => Ok(Some(entity_from_row(&row)?)),
-        None => Ok(None),
-    }
-}
-
-async fn load_schema(conn: &Connection, name: &str) -> Result<Option<Value>> {
-    let mut rows = conn
-        .query("SELECT schema FROM schema WHERE name = ?1", [name])
-        .await?;
-    match rows.next().await? {
-        Some(row) => Ok(Some(serde_json::from_str(&row.get::<String>(0)?)?)),
-        None => Ok(None),
-    }
-}
-
-fn entity_from_row(row: &Row) -> Result<Entity> {
-    Ok(Entity {
-        name: EntityName::parse(&row.get::<String>(0)?)?,
-        schema: row.get(1)?,
-        contents: serde_json::from_str(&row.get::<String>(2)?)?,
-        created_at: row.get(3)?,
-        updated_at: row.get(4)?,
+/// A note from `row`'s columns starting at `at` (laid out as `NOTE_COLUMNS`).
+fn note_from_row(row: &Row, at: i32) -> Result<Note> {
+    Ok(Note {
+        id: row.get(at)?,
+        text: row.get(at + 1)?,
+        created_at: row.get(at + 2)?,
+        modified_at: row.get(at + 3)?,
+        notified_at: row.get(at + 4)?,
+        deleted: row.get::<i64>(at + 5)? != 0,
     })
 }
 
-fn compile(schema: &Value) -> Result<jsonschema::Validator> {
-    jsonschema::validator_for(schema).map_err(|e| Error::InvalidSchema(e.to_string()))
-}
-
-fn validate_with(validator: &jsonschema::Validator, contents: &Value) -> Result<()> {
-    let errors: Vec<String> = validator
-        .iter_errors(contents)
-        .map(|e| {
-            let at = e.instance_path().to_string();
-            if at.is_empty() {
-                e.to_string()
-            } else {
-                format!("{at}: {e}")
-            }
-        })
-        .collect();
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::Validation(errors))
-    }
-}
-
-fn is_constraint(e: &libsql::Error, kind: &str) -> bool {
-    let msg = e.to_string();
-    msg.contains("constraint failed") && msg.contains(kind)
+/// A reminder from `row`'s columns starting at `at` (laid out as
+/// `REMINDER_COLUMNS`).
+fn reminder_from_row(row: &Row, at: i32) -> Result<Reminder> {
+    Ok(Reminder {
+        id: row.get(at)?,
+        note_id: row.get(at + 1)?,
+        remind_at: row.get(at + 2)?,
+        notified_at: row.get(at + 3)?,
+        created_at: row.get(at + 4)?,
+    })
 }
 
 fn now_ms() -> i64 {

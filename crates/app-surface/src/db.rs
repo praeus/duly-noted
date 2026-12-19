@@ -1,108 +1,67 @@
-//! JSON entity store with schema validation, listing and full-text search.
+//! Notes, their reminders, and the app's settings.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{EntityName, Result};
+use crate::{Result, Settings};
 
-/// A stored document.
+pub type NoteId = i64;
+pub type ReminderId = i64;
+
+/// A note: a text blob with no title.
+///
+/// All times are Unix time in milliseconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Entity {
-    /// The entity's key: `name`, `namespace::name`, `outer::inner::name`...
-    pub name: EntityName,
-    /// Name of the schema in the `schema` table that `contents` must satisfy,
-    /// or `None` for a schemaless entity.
-    pub schema: Option<String>,
-    pub contents: Value,
-    /// Unix time in milliseconds.
+pub struct Note {
+    pub id: NoteId,
+    pub text: String,
     pub created_at: i64,
-    /// Unix time in milliseconds.
-    pub updated_at: i64,
+    /// Last change to the text.
+    pub modified_at: i64,
+    /// Last notification sent about this note (a reminder or a nudge).
+    pub notified_at: Option<i64>,
+    /// Soft-deleted: in the trash, hidden from listings and notifications
+    /// unless asked for. [`DBManager::restore_note`] brings it back.
+    pub deleted: bool,
 }
 
-/// How to compare a field in a [`FieldFilter`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FilterOp {
-    Eq,
-    Ne,
-    Lt,
-    Lte,
-    Gt,
-    Gte,
-    /// Case-insensitive substring match on the field's text.
-    Contains,
-    /// Case-insensitive prefix match on the field's text.
-    StartsWith,
-    /// The field is present (and not JSON `null`). `value` is ignored.
-    Exists,
-}
-
-/// Restrict a listing or search to entities whose field at `path` matches.
+/// A time to notify about a note. A note can have any number.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FieldFilter {
-    /// Field path: a JSON Pointer (`/address/city`, `/tags/0`) or the dotted
-    /// shorthand (`address.city`, `tags.0`). Numeric segments index arrays.
-    pub path: String,
-    pub op: FilterOp,
-    #[serde(default)]
-    pub value: Value,
+pub struct Reminder {
+    pub id: ReminderId,
+    pub note_id: NoteId,
+    /// When to notify.
+    pub remind_at: i64,
+    /// When the notification went out; `None` while pending.
+    pub notified_at: Option<i64>,
+    pub created_at: i64,
 }
 
-impl FieldFilter {
-    pub fn new(path: impl Into<String>, op: FilterOp, value: impl Into<Value>) -> Self {
-        Self {
-            path: path.into(),
-            op,
-            value: value.into(),
-        }
+impl Reminder {
+    pub fn is_pending(&self) -> bool {
+        self.notified_at.is_none()
     }
 }
 
-/// What to order results by.
+/// A pending reminder whose time has come, with its note.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SortKey {
-    /// The full name (`namespace::name`), as text.
-    Name,
-    CreatedAt,
-    UpdatedAt,
-    /// A field of the document, by path (see [`FieldFilter::path`]).
-    Field(String),
-    /// Search relevance, best first when ascending. Only valid for search.
-    Rank,
+pub struct DueReminder {
+    pub reminder: Reminder,
+    pub note: Note,
 }
 
+/// Which notes a listing or search includes, by their deleted flag.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SortDirection {
+pub enum DeletedFilter {
+    /// Only notes that are not deleted.
     #[default]
-    Asc,
-    Desc,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Sort {
-    pub key: SortKey,
-    #[serde(default)]
-    pub direction: SortDirection,
-}
-
-impl Sort {
-    pub fn asc(key: SortKey) -> Self {
-        Self {
-            key,
-            direction: SortDirection::Asc,
-        }
-    }
-
-    pub fn desc(key: SortKey) -> Self {
-        Self {
-            key,
-            direction: SortDirection::Desc,
-        }
-    }
+    Exclude,
+    /// Every note.
+    Include,
+    /// Only deleted notes (the trash).
+    Only,
 }
 
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -112,79 +71,39 @@ fn default_limit() -> u32 {
     DEFAULT_PAGE_SIZE
 }
 
-/// Filtering, sorting and pagination shared by [`DBManager::list`] and
-/// [`DBManager::search`].
+/// Paging and filtering for [`DBManager::list_notes`] and
+/// [`DBManager::search_notes`].
+///
+/// Listings are newest first (by `modified_at`); searches are best match
+/// first. Ties are broken by id, so pages are stable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ListQuery {
-    /// Only entities directly in this namespace (`outer::inner`; `""` is the
-    /// root). With `nested`, also those in namespaces inside it.
+pub struct NoteQuery {
     #[serde(default)]
-    pub namespace: Option<String>,
-    /// See `namespace`.
-    #[serde(default)]
-    pub nested: bool,
-    /// Only entities of this schema.
-    #[serde(default)]
-    pub schema: Option<String>,
-    /// All filters must match.
-    #[serde(default)]
-    pub filters: Vec<FieldFilter>,
-    /// Applied in order. Ties are always broken by name, so pages are stable.
-    /// Defaults to name for listing and rank for search.
-    #[serde(default)]
-    pub sort: Vec<Sort>,
-    /// Page size, at most [`MAX_PAGE_SIZE`].
+    pub deleted: DeletedFilter,
+    /// Page size, 1 to [`MAX_PAGE_SIZE`].
     #[serde(default = "default_limit")]
     pub limit: u32,
     #[serde(default)]
     pub offset: u64,
 }
 
-impl Default for ListQuery {
+impl Default for NoteQuery {
     fn default() -> Self {
         Self {
-            namespace: None,
-            nested: false,
-            schema: None,
-            filters: Vec::new(),
-            sort: Vec::new(),
+            deleted: DeletedFilter::Exclude,
             limit: DEFAULT_PAGE_SIZE,
             offset: 0,
         }
     }
 }
 
-impl ListQuery {
+impl NoteQuery {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Only entities directly in `namespace`.
-    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
-        self.namespace = Some(namespace.into());
-        self.nested = false;
-        self
-    }
-
-    /// Only entities in `namespace` or any namespace nested inside it.
-    pub fn within(mut self, namespace: impl Into<String>) -> Self {
-        self.namespace = Some(namespace.into());
-        self.nested = true;
-        self
-    }
-
-    pub fn schema(mut self, schema: impl Into<String>) -> Self {
-        self.schema = Some(schema.into());
-        self
-    }
-
-    pub fn filter(mut self, filter: FieldFilter) -> Self {
-        self.filters.push(filter);
-        self
-    }
-
-    pub fn sort(mut self, sort: Sort) -> Self {
-        self.sort.push(sort);
+    pub fn deleted(mut self, deleted: DeletedFilter) -> Self {
+        self.deleted = deleted;
         self
     }
 
@@ -212,77 +131,81 @@ impl<T> Page<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SearchHit {
-    pub entity: Entity,
+pub struct NoteHit {
+    pub note: Note,
     /// FTS5 bm25 score: lower is more relevant.
     pub rank: f64,
     /// Matching text with hits wrapped in `[` `]`.
     pub snippet: String,
 }
 
-/// Entities, their schemas, and search.
-///
-/// Field paths are JSON Pointers (`/a/b/0`) or the dotted shorthand (`a.b.0`);
-/// the empty path means the whole document.
+/// Storage for notes, reminders and settings.
 #[async_trait]
 pub trait DBManager: Send + Sync {
-    // ----- schemas -------------------------------------------------------
+    // ----- notes ---------------------------------------------------------
 
-    /// Create or replace a named JSON Schema. Fails with `InvalidSchema` if it
-    /// is not a valid schema. Entities stored earlier are not re-checked: use
-    /// [`DBManager::verify`] for that.
-    async fn put_schema(&self, name: &str, schema: Value) -> Result<()>;
-    async fn get_schema(&self, name: &str) -> Result<Option<Value>>;
-    /// Remove a schema. Fails while entities still use it.
-    async fn delete_schema(&self, name: &str) -> Result<bool>;
-    async fn list_schemas(&self) -> Result<Vec<String>>;
-    /// Check a document against a named schema without storing anything.
-    async fn validate(&self, schema: &str, contents: &Value) -> Result<()>;
-    /// Re-check a stored entity against its schema (schemas can change).
-    async fn verify(&self, name: &str) -> Result<()>;
+    /// Store a new note. Fails with `InvalidArgument` if `text` is blank.
+    async fn create_note(&self, text: &str) -> Result<Note>;
+    /// A note by id, deleted or not.
+    async fn get_note(&self, id: NoteId) -> Result<Option<Note>>;
+    /// Replace a note's text and bump `modified_at`. Fails with `NotFound` if
+    /// absent and `InvalidArgument` if `text` is blank.
+    async fn update_note(&self, id: NoteId, text: &str) -> Result<Note>;
+    /// Soft-delete: set the deleted flag. Its reminders stay but do not fire.
+    /// Fails with `NotFound` if absent.
+    async fn delete_note(&self, id: NoteId) -> Result<Note>;
+    /// Clear the deleted flag. Fails with `NotFound` if absent.
+    async fn restore_note(&self, id: NoteId) -> Result<Note>;
+    /// Remove a note and its reminders for good. `false` if it was absent.
+    async fn purge_note(&self, id: NoteId) -> Result<bool>;
+    /// Empty the trash: purge every deleted note. Returns how many.
+    async fn purge_deleted(&self) -> Result<u64>;
+    /// Record that a notification about the note went out at `at`.
+    async fn mark_note_notified(&self, id: NoteId, at: i64) -> Result<Note>;
 
-    // ----- entities ------------------------------------------------------
-    //
-    // Entities are addressed by name: `name`, `namespace::name`,
-    // `outer::inner::name`. A malformed name fails with `InvalidName`.
+    /// Notes, most recently modified first.
+    async fn list_notes(&self, query: &NoteQuery) -> Result<Page<Note>>;
+    /// Full-text search (FTS5). Each whitespace separated word must appear;
+    /// the last one matches as a prefix, for search-as-you-type.
+    async fn search_notes(&self, text: &str, query: &NoteQuery) -> Result<Page<NoteHit>>;
+    /// Up to `count` notes picked at random from the `window` most recently
+    /// modified ones that are not deleted, newest first. For prompting the
+    /// LLM with a sample of recent notes.
+    async fn sample_notes(&self, count: u32, window: u32) -> Result<Vec<Note>>;
+    /// A note to nudge the user with: picked at random from those not deleted
+    /// and not notified about since `quiet_since` (never notified counts).
+    /// `None` if every note was notified about recently.
+    async fn nudge_candidate(&self, quiet_since: i64) -> Result<Option<Note>>;
 
-    /// Store a new entity. Fails with `AlreadyExists` if the name is taken.
-    async fn create(&self, name: &str, schema: Option<&str>, contents: Value) -> Result<Entity>;
-    /// Store a new entity under a generated (UUID) name in `namespace`
-    /// (`None` or `""` for the root).
-    async fn create_in(
-        &self,
-        namespace: Option<&str>,
-        schema: Option<&str>,
-        contents: Value,
-    ) -> Result<Entity>;
-    async fn get(&self, name: &str) -> Result<Option<Entity>>;
-    /// The document alone; `None` if there is no such entity.
-    async fn get_contents(&self, name: &str) -> Result<Option<Value>>;
-    /// Replace the whole document. Fails with `NotFound` if absent.
-    async fn set_contents(&self, name: &str, contents: Value) -> Result<Entity>;
-    /// One field of the document. `NotFound` if the entity is absent, `None` if
-    /// the field is.
-    async fn get_field(&self, name: &str, path: &str) -> Result<Option<Value>>;
-    /// Set one field, creating intermediate objects as needed. For arrays the
-    /// last segment may be an existing index, the length, or `-` to append.
-    async fn set_field(&self, name: &str, path: &str, value: Value) -> Result<Entity>;
-    /// Remove one field. Returns the entity unchanged if the field is absent.
-    async fn remove_field(&self, name: &str, path: &str) -> Result<Entity>;
-    /// Create the entity from `patch` if absent, else apply `patch` to it as a
-    /// JSON Merge Patch (RFC 7396: objects merge recursively, `null` deletes a
-    /// key, anything else replaces). `schema` of `None` keeps the entity's
-    /// current schema.
-    async fn merge_upsert(&self, name: &str, schema: Option<&str>, patch: Value)
-        -> Result<Entity>;
-    async fn exists(&self, name: &str) -> Result<bool>;
-    async fn delete(&self, name: &str) -> Result<bool>;
+    // ----- reminders -----------------------------------------------------
 
-    // ----- queries -------------------------------------------------------
+    /// Add a reminder to a note. Fails with `NotFound` if the note is absent.
+    async fn add_reminder(&self, note_id: NoteId, remind_at: i64) -> Result<Reminder>;
+    async fn get_reminder(&self, id: ReminderId) -> Result<Option<Reminder>>;
+    /// A note's reminders, earliest first.
+    async fn reminders_for(&self, note_id: NoteId) -> Result<Vec<Reminder>>;
+    /// Move a reminder, making it pending again. Fails with `NotFound` if
+    /// absent.
+    async fn update_reminder(&self, id: ReminderId, remind_at: i64) -> Result<Reminder>;
+    async fn delete_reminder(&self, id: ReminderId) -> Result<bool>;
+    /// Pending reminders due at or before `now` on notes that are not
+    /// deleted, earliest first.
+    async fn due_reminders(&self, now: i64) -> Result<Vec<DueReminder>>;
+    /// When the next pending reminder (on a note that is not deleted) is due,
+    /// so a scheduler knows how long to sleep. It may be in the past.
+    async fn next_reminder_at(&self) -> Result<Option<i64>>;
+    /// Record that the reminder's notification went out at `at`. Also marks
+    /// its note as notified.
+    async fn mark_reminder_notified(&self, id: ReminderId, at: i64) -> Result<Reminder>;
 
-    async fn list(&self, query: &ListQuery) -> Result<Page<Entity>>;
-    /// Full-text search over every string value in the documents (FTS5).
-    /// Each whitespace separated word must appear; the last one matches as a
-    /// prefix, so it works for search-as-you-type.
-    async fn search(&self, text: &str, query: &ListQuery) -> Result<Page<SearchHit>>;
+    // ----- settings ------------------------------------------------------
+
+    /// The stored settings, with defaults for anything never set.
+    async fn get_settings(&self) -> Result<Settings>;
+    /// Apply `patch` to the settings as a JSON Merge Patch (RFC 7396) and
+    /// store the result. Fails with `InvalidArgument`, changing nothing, if the
+    /// result is not valid settings.
+    async fn update_settings(&self, patch: Value) -> Result<Settings>;
+    /// Forget every stored setting and return the defaults.
+    async fn reset_settings(&self) -> Result<Settings>;
 }

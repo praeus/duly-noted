@@ -11,27 +11,8 @@ pub enum Error {
     #[error("database error: {0}")]
     Db(String),
 
-    #[error("entity not found: {0}")]
+    #[error("not found: {0}")]
     NotFound(String),
-
-    #[error("entity already exists: {0}")]
-    AlreadyExists(String),
-
-    #[error("schema not found: {0}")]
-    SchemaNotFound(String),
-
-    #[error("invalid JSON schema: {0}")]
-    InvalidSchema(String),
-
-    /// The document does not satisfy its schema. Holds one message per violation.
-    #[error("schema validation failed: {}", .0.join("; "))]
-    Validation(Vec<String>),
-
-    #[error("invalid entity name: {0}")]
-    InvalidName(String),
-
-    #[error("invalid field path: {0}")]
-    InvalidPath(String),
 
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
@@ -78,12 +59,6 @@ impl Error {
         match self {
             Error::Db(_) => "db",
             Error::NotFound(_) => "not_found",
-            Error::AlreadyExists(_) => "already_exists",
-            Error::SchemaNotFound(_) => "schema_not_found",
-            Error::InvalidSchema(_) => "invalid_schema",
-            Error::Validation(_) => "validation",
-            Error::InvalidName(_) => "invalid_name",
-            Error::InvalidPath(_) => "invalid_path",
             Error::InvalidArgument(_) => "invalid_argument",
             Error::Json(_) => "json",
             Error::Io(_) => "io",
@@ -100,13 +75,9 @@ impl Error {
 impl Serialize for Error {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("Error", 3)?;
+        let mut s = serializer.serialize_struct("Error", 2)?;
         s.serialize_field("kind", self.kind())?;
         s.serialize_field("message", &self.to_string())?;
-        match self {
-            Error::Validation(errors) => s.serialize_field("details", errors)?,
-            _ => s.serialize_field("details", &Option::<()>::None)?,
-        }
         s.end()
     }
 }

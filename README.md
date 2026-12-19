@@ -1,8 +1,21 @@
-# template-app
+# duly-noted
 
-Template app for Android and Desktop (Tauri 2) with base services: SQLite
-(libSQL) storage of JSON entities, FTS5 search, a local LLM (llama.cpp) and
-speech-to-text (sherpa-onnx + SenseVoice). Copy it to start a new app.
+Note taking and reminder app for Android and Desktop (Tauri 2) with
+transcription and suggestions using on-device models: SQLite (libSQL) storage
+of notes, reminders and settings with FTS5 search, a local LLM (llama.cpp) and
+speech-to-text (sherpa-onnx + SenseVoice).
+
+Built from [template-app](https://github.com/praeus/template-app), whose
+services it keeps; the database is specific to notes.
+
+## Status
+
+- [x] Services from the template (LLM, transcription)
+- [x] `DBManager` for notes, reminders and settings, with Tauri commands
+- [ ] Notes UI: text box with Note / Transcribe / Suggest, paginated and
+      searchable list, settings page
+- [ ] Suggest (LLM prompt over a sample of recent notes)
+- [ ] Notifications on desktop and Android: reminders and nudges
 
 ## Layout
 
@@ -12,7 +25,7 @@ crates/app-surface/   the service surface: Manager, DBManager, LLMManager,
                       (no native deps; share this with UIs, clients, other crates)
 crates/app-core/      local implementations (no Tauri dependency); re-exports the surface
   src/manager.rs      LocalManager + ManagerConfig
-  src/db/             LocalDBManager (libSQL), field paths
+  src/db/             LocalDBManager (libSQL): notes, reminders, settings
   src/llm/            LocalLLMManager (llama.cpp)
   src/transcription/  LocalTranscriptionManager (sherpa-onnx)
   src/models.rs       model download
@@ -39,30 +52,44 @@ client for a remote service can replace a local one later.
 
 ### DBManager
 
-Two tables: `schema` (named JSON Schemas) and `entity` (`name`, optional
-`schema`, JSON `contents`, timestamps). An entity with a schema is validated on
-every write, and a write that fails validation changes nothing.
+Three kinds of record, in a schema versioned with `PRAGMA user_version`
+(migrations in `crates/app-core/src/db/local.rs`). All times are Unix
+milliseconds.
 
-Entities are keyed by name, written `namespace::name` with any depth of
-nesting (`acme::people::ada`); a name without `::` is in the root namespace.
-Segments must be non-empty and may not contain `:`, whitespace or control
-characters. `EntityName` parses one and gives its `name()` and `namespace()`.
+**Notes** are text blobs with no title: `id`, `text`, `created_at`,
+`modified_at`, `notified_at` (last reminder or nudge about it) and a
+`deleted` flag for soft delete. Ids are never reused.
 
 | | |
 |---|---|
-| Schemas | `put_schema`, `get_schema`, `delete_schema`, `list_schemas`, `validate`, `verify` (re-check a stored entity) |
-| Contents | `create` (by name), `create_in` (generated name in a namespace), `get`, `get_contents`, `set_contents`, `exists`, `delete` |
-| Fields | `get_field`, `set_field` (creates missing objects; `-` appends to arrays), `remove_field` |
-| Upsert | `merge_upsert`: create, or apply a JSON Merge Patch (RFC 7396) |
-| Queries | `list` and `search`, both with `ListQuery`: namespace (exact, or `within` for nested ones too), schema, field filters (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `starts_with`, `exists`), multi-key sort, offset/limit paging with a total count |
+| Write | `create_note`, `update_note` (bumps `modified_at`), `delete_note` / `restore_note` (the flag), `purge_note`, `purge_deleted` (empty the trash), `mark_note_notified` |
+| Read | `get_note`; `list_notes` (newest first) and `search_notes` (FTS5, best match first, with a snippet), both paged by `NoteQuery { deleted: exclude/include/only, offset, limit }` |
+| Notifications | `sample_notes(count, window)`: random notes from the most recent ones, for Suggest; `nudge_candidate(quiet_since)`: a random note not notified about since then |
 
-Field paths are JSON Pointers (`/address/city`, `/tags/0`) or the dotted
-shorthand (`address.city`). `search` uses an FTS5 index over every string in
-the document, kept in sync by triggers; all words must match, the last as a
-prefix, results ranked by bm25 with a highlighted snippet.
+Blank text is refused. Search requires every word, the last as a prefix
+(search-as-you-type), ignores diacritics and takes punctuation literally.
 
-Read-modify-write methods run in an immediate transaction on a single
-connection, so concurrent `set_field`/`merge_upsert` calls never lose updates.
+**Reminders** belong to a note (any number per note; purged with it):
+`id`, `note_id`, `remind_at`, `notified_at` (`None` while pending).
+`add_reminder`, `get_reminder`, `reminders_for(note)`, `update_reminder`
+(makes it pending again), `delete_reminder`. For the scheduler:
+`due_reminders(now)` (pending, with their notes), `next_reminder_at()` and
+`mark_reminder_notified` (also stamps the note). Reminders on deleted notes
+never come due.
+
+**Settings** are typed (`Settings` in `app-surface`) with a default for every
+field, stored one row per section:
+
+| Section | Fields |
+|---|---|
+| `llm` | `enabled`, `model_url` (`null` = built-in model), `suggest_prompt`, `temperature`, `max_tokens`, `sample_size`, `sample_window` |
+| `transcription` | `enabled`, `language` (`auto`, `en`, `zh`, `ja`, `ko`, `yue`), `use_itn` |
+| `nudge` | `enabled`, `times` (`["HH:MM", ...]`, local), `quiet_hours` |
+
+`get_settings`, `update_settings(patch)` (JSON Merge Patch: `null` restores a
+default; the result is validated and nothing changes if it is invalid) and
+`reset_settings`. A stored section that no longer parses falls back to its
+defaults, so the app always starts.
 
 ### LLMManager
 
@@ -88,19 +115,19 @@ Models are stored under `<app data dir>/models`.
 
 ## Tauri commands
 
-`schema_put/get/delete/list`, `entity_create/get/set/get_field/set_field/
-remove_field/merge_upsert/exists/delete/verify/list/search`, `llm_status`,
-`llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
-"error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
-sample rate), `transcribe_wav`. Errors are `{kind, message, details}`.
+`note_create/get/update/delete/restore/purge/purge_deleted/list/search`,
+`reminder_add/list/update/delete`, `settings_get/update/reset`,
+`llm_status`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" |
+"done" | "error"}` over a `Channel`), `transcription_status`, `transcribe`
+(samples + sample rate), `transcribe_wav`. Errors are `{kind, message}`.
 
 ```js
 const { invoke, Channel } = window.__TAURI__.core;
-await invoke("entity_merge_upsert", { name: "notes::n1", patch: { title: "Hi" } });
-const page = await invoke("entity_search", { text: "hi", query: { limit: 20 } });
-const onEvent = new Channel();
-onEvent.onmessage = (m) => m.event === "token" && console.log(m.data);
-await invoke("llm_prompt_stream", { prompt: "Hello", onEvent });
+const note = await invoke("note_create", { text: "Call the dentist" });
+await invoke("reminder_add", { noteId: note.id, remindAt: Date.now() + 3600e3 });
+const page = await invoke("note_list", { query: { offset: 0, limit: 20 } });
+const hits = await invoke("note_search", { text: "dent" });
+await invoke("settings_update", { patch: { nudge: { times: ["09:00", "18:00"] } } });
 ```
 
 ## Building

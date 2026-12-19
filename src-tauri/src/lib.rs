@@ -15,8 +15,7 @@ pub struct AppState(pub Arc<dyn Manager>);
 pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
 
@@ -31,22 +30,22 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::schema_put,
-            commands::schema_get,
-            commands::schema_delete,
-            commands::schema_list,
-            commands::entity_create,
-            commands::entity_get,
-            commands::entity_set,
-            commands::entity_get_field,
-            commands::entity_set_field,
-            commands::entity_remove_field,
-            commands::entity_merge_upsert,
-            commands::entity_exists,
-            commands::entity_delete,
-            commands::entity_verify,
-            commands::entity_list,
-            commands::entity_search,
+            commands::note_create,
+            commands::note_get,
+            commands::note_update,
+            commands::note_delete,
+            commands::note_restore,
+            commands::note_purge,
+            commands::note_purge_deleted,
+            commands::note_list,
+            commands::note_search,
+            commands::reminder_add,
+            commands::reminder_list,
+            commands::reminder_update,
+            commands::reminder_delete,
+            commands::settings_get,
+            commands::settings_update,
+            commands::settings_reset,
             commands::llm_status,
             commands::llm_prompt,
             commands::llm_prompt_stream,

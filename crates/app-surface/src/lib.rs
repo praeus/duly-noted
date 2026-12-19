@@ -1,11 +1,10 @@
-//! The service surface of apps built from this template.
+//! The service surface of Duly Noted.
 //!
 //! Everything is reached through the [`Manager`] trait, which hands out three
 //! sub-managers:
 //!
-//! * [`DBManager`]: JSON entities, keyed by namespaced [`EntityName`]s and
-//!   validated against JSON Schemas, with paginated listing and full-text
-//!   search.
+//! * [`DBManager`]: notes (soft-deletable text with full-text search), their
+//!   reminders, and the app's [`Settings`].
 //! * [`LLMManager`]: prompt a language model, whole or streamed.
 //! * [`TranscriptionManager`]: speech to text.
 //!
@@ -18,17 +17,17 @@ pub mod db;
 pub mod error;
 pub mod llm;
 pub mod manager;
-pub mod name;
+pub mod settings;
 pub mod status;
 pub mod transcription;
 
 pub use db::{
-    DBManager, Entity, FieldFilter, FilterOp, ListQuery, Page, SearchHit, Sort, SortDirection,
-    SortKey,
+    DBManager, DeletedFilter, DueReminder, Note, NoteHit, NoteId, NoteQuery, Page, Reminder,
+    ReminderId,
 };
 pub use error::{Error, Result};
 pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};
 pub use manager::Manager;
-pub use name::EntityName;
+pub use settings::{LlmSettings, NudgeSettings, Settings, TimeOfDay, TranscriptionSettings};
 pub use status::ModelStatus;
 pub use transcription::{AudioClip, Transcript, TranscriptionManager, UnavailableTranscriber};
