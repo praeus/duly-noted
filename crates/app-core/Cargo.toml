@@ -41,7 +41,3 @@ llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, 
 [dev-dependencies]
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
-
-[[example]]
-name = "prompt"
-required-features = ["llm"]
