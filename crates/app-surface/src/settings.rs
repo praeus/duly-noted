@@ -13,6 +13,7 @@ use crate::{Error, Result};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub appearance: AppearanceSettings,
     pub llm: LlmSettings,
     pub transcription: TranscriptionSettings,
     pub nudge: NudgeSettings,
@@ -20,7 +21,7 @@ pub struct Settings {
 
 impl Settings {
     /// Names of the top-level sections, as stored.
-    pub const SECTIONS: [&'static str; 3] = ["llm", "transcription", "nudge"];
+    pub const SECTIONS: [&'static str; 4] = ["appearance", "llm", "transcription", "nudge"];
 
     /// Check every value, and put the nudge times in order without
     /// duplicates. Fails with `InvalidArgument` naming the first bad field.
@@ -29,6 +30,23 @@ impl Settings {
         self.transcription.validate()?;
         self.nudge.validate()
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    pub theme: Theme,
+}
+
+/// Light or dark colors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    /// Follow the operating system.
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// The language model behind Suggest.

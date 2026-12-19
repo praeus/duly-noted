@@ -4,6 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Duly Noted</title>
+    <script>
+      // Apply the saved theme before the first paint (app.js keeps it current).
+      document.documentElement.dataset.theme = localStorage.getItem("theme") || "system";
+    </script>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
@@ -22,7 +26,7 @@
       <div id="more" aria-hidden="true"></div>
     </main>
 
-    <section id="editor" class="editor" hidden>
+    <section id="editor" class="panel" hidden>
       <header>
         <button id="editor-close" type="button" class="icon" aria-label="Back">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
@@ -39,6 +43,29 @@
           Remind
         </button>
       </form>
+    </section>
+
+    <button id="open-settings" type="button" class="icon" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+      </svg>
+    </button>
+
+    <section id="settings" class="panel" hidden>
+      <header>
+        <button id="settings-close" type="button" class="icon" aria-label="Back">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+        </button>
+      </header>
+      <div class="setting">
+        <span>Theme</span>
+        <div id="theme" class="segmented" role="group" aria-label="Theme">
+          <button type="button" data-value="system">System</button>
+          <button type="button" data-value="light">Light</button>
+          <button type="button" data-value="dark">Dark</button>
+        </div>
+      </div>
     </section>
 
     <div id="toast" class="toast" role="status" hidden></div>

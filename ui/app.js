@@ -348,21 +348,15 @@ async function openEditor(id) {
     editor.text.value = note.text;
     renderReminders(reminders);
     $("reminder-at").value = toLocalInput(nextHour());
-    editor.el.hidden = false;
-    $("main").inert = true;
-    // The Android back button (and browser back) closes the editor.
-    history.pushState({ editor: id }, "");
+    showPanel(editor.el);
   } catch (err) {
     report(err);
   }
 }
 
 async function closeEditor() {
-  if (editor.el.hidden) return;
   const note = editor.note;
   const text = editor.text.value;
-  editor.el.hidden = true;
-  $("main").inert = false;
   editor.note = null;
   if (note && text !== note.text && text.trim()) {
     try {
@@ -425,10 +419,70 @@ $("reminder-form").addEventListener("submit", async (e) => {
   }
 });
 
-$("editor-close").addEventListener("click", () => history.back());
-window.addEventListener("popstate", closeEditor);
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !editor.el.hidden) history.back();
+// ----- settings ----------------------------------------------------------------
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem("theme", theme);
+  for (const b of $("theme").children) b.setAttribute("aria-pressed", b.dataset.value === theme);
+}
+
+$("open-settings").addEventListener("click", () => showPanel($("settings")));
+
+$("theme").addEventListener("click", async (e) => {
+  const theme = e.target.closest("button")?.dataset.value;
+  if (!theme) return;
+  const previous = document.documentElement.dataset.theme;
+  applyTheme(theme);
+  try {
+    await invoke("settings_update", { patch: { appearance: { theme } } });
+  } catch (err) {
+    applyTheme(previous);
+    report(err);
+  }
 });
+
+async function loadSettings() {
+  try {
+    const settings = await invoke("settings_get");
+    applyTheme(settings.appearance.theme);
+  } catch (err) {
+    report(err);
+  }
+}
+
+// ----- panels --------------------------------------------------------------------
+
+/** The open full-screen panel (editor or settings), if any. */
+let openPanel = null;
+
+function showPanel(panel) {
+  openPanel = panel;
+  panel.hidden = false;
+  $("main").inert = true;
+  $("open-settings").hidden = true;
+  // The Android back button (and browser back) closes the panel.
+  history.pushState({ panel: panel.id }, "");
+}
+
+function hidePanel() {
+  if (!openPanel) return;
+  const panel = openPanel;
+  openPanel = null;
+  panel.hidden = true;
+  $("main").inert = false;
+  $("open-settings").hidden = false;
+  if (panel === editor.el) closeEditor();
+}
+
+for (const id of ["editor-close", "settings-close"]) {
+  $(id).addEventListener("click", () => history.back());
+}
+window.addEventListener("popstate", hidePanel);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && openPanel) history.back();
+});
+
+loadSettings();
 
 reloadNotes();

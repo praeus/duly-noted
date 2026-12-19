@@ -60,7 +60,7 @@ CREATE TABLE reminder (
 CREATE INDEX reminder_note_idx ON reminder(note_id, remind_at);
 CREATE INDEX reminder_pending_idx ON reminder(remind_at) WHERE notified_at IS NULL;
 
--- One row per settings section (`llm`, `transcription`, `nudge`).
+-- One row per settings section (`appearance`, `llm`, ...).
 CREATE TABLE setting (
     key        TEXT PRIMARY KEY NOT NULL,
     value      TEXT NOT NULL CHECK (json_valid(value)),
@@ -550,6 +550,7 @@ async fn load_settings(conn: &Connection) -> Result<Settings> {
         );
     }
     let mut settings = Settings {
+        appearance: section(&mut stored, "appearance"),
         llm: section(&mut stored, "llm"),
         transcription: section(&mut stored, "transcription"),
         nudge: section(&mut stored, "nudge"),

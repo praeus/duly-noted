@@ -28,6 +28,9 @@ pub use db::{
 pub use error::{Error, Result};
 pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};
 pub use manager::Manager;
-pub use settings::{LlmSettings, NudgeSettings, Settings, TimeOfDay, TranscriptionSettings};
+pub use settings::{
+    AppearanceSettings, LlmSettings, NudgeSettings, Settings, Theme, TimeOfDay,
+    TranscriptionSettings,
+};
 pub use status::ModelStatus;
 pub use transcription::{AudioClip, Transcript, TranscriptionManager, UnavailableTranscriber};

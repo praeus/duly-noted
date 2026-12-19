@@ -397,6 +397,12 @@ async fn settings_default_until_changed() {
     assert_eq!(settings.llm.temperature, 0.2);
     assert_eq!(settings.transcription.language, "en");
 
+    let settings = db
+        .update_settings(json!({"appearance": {"theme": "dark"}}))
+        .await
+        .unwrap();
+    assert_eq!(settings.appearance.theme, app_core::Theme::Dark);
+
     assert_eq!(db.reset_settings().await.unwrap(), Settings::default());
     assert_eq!(db.get_settings().await.unwrap(), Settings::default());
 }
@@ -415,6 +421,7 @@ async fn invalid_settings_change_nothing() {
         json!({"transcription": {"language": "xx"}}),
         json!({"nudge": {"times": ["25:00"]}}),
         json!({"nudge": {"times": ["9"]}}),
+        json!({"appearance": {"theme": "sepia"}}),
         json!("not an object"),
     ] {
         let err = db.update_settings(patch.clone()).await.unwrap_err();

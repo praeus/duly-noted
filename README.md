@@ -12,7 +12,8 @@ speech-to-text (sherpa-onnx + SenseVoice).
 - [x] Notes UI: text box with Suggest / Transcribe / Note, paginated and
       searchable list, editor panel with reminders
 - [x] Suggest (LLM prompt over a sample of recent notes)
-- [ ] Settings button and page; apply LLM/transcription settings at startup
+- [x] Settings button and page: theme
+- [ ] Settings page: LLM, transcription and nudges; apply them at startup
 - [ ] Notifications on desktop and Android: reminders and nudges
 
 ## Layout
@@ -80,6 +81,7 @@ field, stored one row per section:
 
 | Section | Fields |
 |---|---|
+| `appearance` | `theme` (`system`, `light`, `dark`) |
 | `llm` | `enabled`, `model_url` (`null` = built-in model), `suggest_prompt`, `temperature`, `max_tokens`, `sample_size`, `sample_window` |
 | `transcription` | `enabled`, `language` (`auto`, `en`, `zh`, `ja`, `ko`, `yue`), `use_itn` |
 | `nudge` | `enabled`, `times` (`["HH:MM", ...]`, local), `quiet_hours` |

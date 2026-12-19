@@ -13,8 +13,23 @@
   font-size: 16px;
 }
 
+/* The theme setting sets data-theme to light or dark; "system" follows the OS. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #131417;
+  --surface: #1c1d21;
+  --text: #e8e9ec;
+  --muted: #9a9ea6;
+  --line: #2c2e34;
+  --accent: #3b7bf6;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #131417;
     --surface: #1c1d21;
     --text: #e8e9ec;
@@ -37,7 +52,7 @@ body {
 main {
   max-width: 720px;
   margin: 0 auto;
-  padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  padding: max(16px, env(safe-area-inset-top)) 16px max(72px, env(safe-area-inset-bottom));
 }
 
 textarea,
@@ -181,7 +196,7 @@ svg {
   height: 1px;
 }
 
-.editor {
+.panel {
   position: fixed;
   inset: 0;
   background: var(--bg);
@@ -193,11 +208,11 @@ svg {
   margin: 0 auto;
 }
 
-.editor[hidden] {
+.panel[hidden] {
   display: none;
 }
 
-.editor textarea {
+.panel textarea {
   flex: 1;
   resize: none;
   min-height: 8rem;
@@ -229,6 +244,43 @@ svg {
   flex: 1;
   padding: 8px 14px;
   border-radius: 999px;
+}
+
+#open-settings {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  padding: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 8px #0002;
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 4px;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px;
+  background: var(--surface);
+}
+
+.segmented button {
+  border: none;
+  background: none;
+  padding: 6px 14px;
+}
+
+.segmented button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-text);
 }
 
 .toast {
