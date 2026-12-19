@@ -5,12 +5,9 @@ transcription and suggestions using on-device models: SQLite (libSQL) storage
 of notes, reminders and settings with FTS5 search, a local LLM (llama.cpp) and
 speech-to-text (sherpa-onnx + SenseVoice).
 
-Built from [template-app](https://github.com/praeus/template-app), whose
-services it keeps; the database is specific to notes.
-
 ## Status
 
-- [x] Services from the template (LLM, transcription)
+- [x] LLM and transcription services
 - [x] `DBManager` for notes, reminders and settings, with Tauri commands
 - [ ] Notes UI: text box with Note / Transcribe / Suggest, paginated and
       searchable list, settings page
