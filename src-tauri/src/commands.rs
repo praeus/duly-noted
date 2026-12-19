@@ -4,8 +4,8 @@
 //! { noteId, remindAt })`); errors are `{ kind, message }` objects.
 
 use app_core::{
-    AudioClip, GenerateOptions, ModelStatus, Note, NoteHit, NoteId, NoteQuery, Page, Reminder,
-    ReminderId, Settings, Transcript,
+    suggest, AudioClip, Error, GenerateOptions, ModelStatus, Note, NoteHit, NoteId, NoteQuery, Page,
+    Reminder, ReminderId, Settings, TokenStream, Transcript,
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -15,7 +15,7 @@ use tauri::State;
 
 use crate::AppState;
 
-type Result<T> = std::result::Result<T, app_core::Error>;
+type Result<T> = std::result::Result<T, Error>;
 
 // ----- notes -------------------------------------------------------------
 
@@ -148,7 +148,7 @@ pub async fn llm_prompt(
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
 pub enum StreamEvent {
     Token(String),
-    Error(app_core::Error),
+    Error(Error),
     Done,
 }
 
@@ -161,26 +161,44 @@ pub async fn llm_prompt_stream(
     options: Option<GenerateOptions>,
     on_event: Channel<StreamEvent>,
 ) -> Result<()> {
-    let mut stream = state
+    let stream = state
         .0
         .llm()
         .prompt_stream(&prompt, options.unwrap_or_default())
         .await?;
+    forward(stream, &on_event).await;
+    Ok(())
+}
+
+/// Suggest a note from a sample of recent ones, streamed like
+/// `llm_prompt_stream`. Tidy the finished text with `note_suggest_clean`.
+#[tauri::command]
+pub async fn note_suggest(
+    state: State<'_, AppState>,
+    on_event: Channel<StreamEvent>,
+) -> Result<()> {
+    let stream = suggest::suggest(&*state.0.db(), &*state.0.llm()).await?;
+    forward(stream, &on_event).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn note_suggest_clean(text: String) -> String {
+    suggest::clean(&text)
+}
+
+async fn forward(mut stream: TokenStream, on_event: &Channel<StreamEvent>) {
     while let Some(piece) = stream.next().await {
         let event = match piece {
             Ok(token) => StreamEvent::Token(token),
             Err(e) => StreamEvent::Error(e),
         };
         let failed = matches!(event, StreamEvent::Error(_));
-        if on_event.send(event).is_err() {
-            return Ok(()); // the webview went away; dropping the stream stops generation
-        }
-        if failed {
-            return Ok(());
+        if on_event.send(event).is_err() || failed {
+            return; // the webview went away; dropping the stream stops generation
         }
     }
     let _ = on_event.send(StreamEvent::Done);
-    Ok(())
 }
 
 // ----- transcription -----------------------------------------------------
@@ -201,6 +219,37 @@ pub async fn transcribe(
         .0
         .transcription()
         .transcribe(AudioClip::new(samples, sample_rate))
+        .await
+}
+
+/// Transcribe 16-bit little-endian mono PCM sent as the raw request body, with
+/// its rate in a `sample-rate` header:
+/// `invoke("transcribe_pcm16", bytes, { headers: { "sample-rate": "16000" } })`.
+/// Far smaller over IPC than `transcribe`'s JSON array of floats.
+#[tauri::command]
+pub async fn transcribe_pcm16(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Transcript> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(Error::InvalidArgument(
+            "send the samples as a raw byte body".into(),
+        ));
+    };
+    let sample_rate = request
+        .headers()
+        .get("sample-rate")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u32>().ok())
+        .ok_or_else(|| Error::InvalidArgument("missing or bad sample-rate header".into()))?;
+    let samples: Vec<i16> = bytes
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    state
+        .0
+        .transcription()
+        .transcribe(AudioClip::from_i16(&samples, sample_rate))
         .await
 }
 

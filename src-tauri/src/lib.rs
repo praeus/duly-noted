@@ -39,6 +39,8 @@ pub fn run() {
             commands::note_purge_deleted,
             commands::note_list,
             commands::note_search,
+            commands::note_suggest,
+            commands::note_suggest_clean,
             commands::reminder_add,
             commands::reminder_list,
             commands::reminder_update,
@@ -51,6 +53,7 @@ pub fn run() {
             commands::llm_prompt_stream,
             commands::transcription_status,
             commands::transcribe,
+            commands::transcribe_pcm16,
             commands::transcribe_wav,
         ])
         .run(tauri::generate_context!())

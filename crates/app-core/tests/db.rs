@@ -304,7 +304,10 @@ async fn reminders_belong_to_notes() {
 
     assert!(db.delete_reminder(sooner.id).await.unwrap());
     assert!(!db.delete_reminder(sooner.id).await.unwrap());
-    assert_eq!(db.reminders_for(ids[0]).await.unwrap(), std::slice::from_ref(&later));
+    assert_eq!(
+        db.reminders_for(ids[0]).await.unwrap(),
+        std::slice::from_ref(&later)
+    );
 
     // Purging a note takes its reminders with it.
     db.purge_note(ids[0]).await.unwrap();

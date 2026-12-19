@@ -2,28 +2,47 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Duly Noted</title>
-    <style>
-      body { font-family: system-ui, sans-serif; margin: 2rem; }
-      code { background: #8882; padding: 0 0.25em; border-radius: 3px; }
-    </style>
+    <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <h1>Duly Noted</h1>
-    <p>Placeholder UI. The services are exposed as Tauri commands; see the README.</p>
-    <p>LLM: <code id="llm">…</code> · Transcription: <code id="asr">…</code></p>
-    <script>
-      const invoke = window.__TAURI__?.core?.invoke;
-      async function poll() {
-        if (!invoke) return;
-        const show = (s) => s.state + (s.state === "downloading" && s.total
-          ? ` ${Math.round((100 * s.downloaded) / s.total)}%` : "");
-        document.getElementById("llm").textContent = show(await invoke("llm_status"));
-        document.getElementById("asr").textContent = show(await invoke("transcription_status"));
-        setTimeout(poll, 1000);
-      }
-      poll();
-    </script>
+    <main id="main">
+      <section class="compose">
+        <textarea id="draft" rows="4" placeholder="Note something" aria-label="New note"></textarea>
+        <div class="actions">
+          <button id="suggest" type="button">Suggest</button>
+          <button id="transcribe" type="button">Transcribe</button>
+          <button id="note" type="button" class="primary">Note</button>
+        </div>
+      </section>
+
+      <input id="search" type="search" placeholder="Search" aria-label="Search notes" />
+      <ul id="notes" class="notes"></ul>
+      <div id="more" aria-hidden="true"></div>
+    </main>
+
+    <section id="editor" class="editor" hidden>
+      <header>
+        <button id="editor-close" type="button" class="icon" aria-label="Back">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+        </button>
+      </header>
+      <textarea id="editor-text" aria-label="Note"></textarea>
+      <ul id="reminders" class="reminders"></ul>
+      <form id="reminder-form" class="reminder-form">
+        <input id="reminder-at" type="datetime-local" required aria-label="Reminder time" />
+        <button type="submit" aria-label="Add reminder">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" />
+          </svg>
+          Remind
+        </button>
+      </form>
+    </section>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+
+    <script src="app.js"></script>
   </body>
 </html>

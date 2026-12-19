@@ -9,9 +9,10 @@ speech-to-text (sherpa-onnx + SenseVoice).
 
 - [x] LLM and transcription services
 - [x] `DBManager` for notes, reminders and settings, with Tauri commands
-- [ ] Notes UI: text box with Note / Transcribe / Suggest, paginated and
-      searchable list, settings page
-- [ ] Suggest (LLM prompt over a sample of recent notes)
+- [x] Notes UI: text box with Suggest / Transcribe / Note, paginated and
+      searchable list, editor panel with reminders
+- [x] Suggest (LLM prompt over a sample of recent notes)
+- [ ] Settings button and page; apply LLM/transcription settings at startup
 - [ ] Notifications on desktop and Android: reminders and nudges
 
 ## Layout
@@ -29,7 +30,7 @@ crates/app-core/      local implementations (no Tauri dependency); re-exports th
   tests/              db, llm, transcription and manager tests
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
-ui/                   placeholder frontend (static HTML)
+ui/                   frontend: static HTML/CSS/JS, no build step
 ```
 
 ## Services
@@ -113,10 +114,13 @@ Models are stored under `<app data dir>/models`.
 ## Tauri commands
 
 `note_create/get/update/delete/restore/purge/purge_deleted/list/search`,
+`note_suggest` (streams a suggestion like `llm_prompt_stream`),
+`note_suggest_clean`,
 `reminder_add/list/update/delete`, `settings_get/update/reset`,
 `llm_status`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" |
 "done" | "error"}` over a `Channel`), `transcription_status`, `transcribe`
-(samples + sample rate), `transcribe_wav`. Errors are `{kind, message}`.
+(samples + sample rate), `transcribe_pcm16` (raw 16-bit PCM body, rate in a
+`sample-rate` header), `transcribe_wav`. Errors are `{kind, message}`.
 
 ```js
 const { invoke, Channel } = window.__TAURI__.core;

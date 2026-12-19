@@ -4,6 +4,7 @@
 //! * `LocalLLMManager` (feature `llm`): llama.cpp.
 //! * `LocalTranscriptionManager` (feature `transcription`): sherpa-onnx +
 //!   SenseVoice.
+//! * [`suggest`]: Suggest, a new note from the LLM based on recent ones.
 //! * [`LocalManager`] wires them together behind the [`Manager`] trait.
 //!
 //! The surface (traits, types, [`Error`]) is re-exported here, so users of
@@ -14,6 +15,7 @@ pub mod db;
 pub mod llm;
 pub mod manager;
 pub mod models;
+pub mod suggest;
 pub mod transcription;
 
 pub use app_surface::*;
