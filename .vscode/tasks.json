@@ -2,17 +2,17 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "npm install",
+      "label": "bun install",
       "type": "shell",
-      "command": "npm install",
+      "command": "bun install",
       "problemMatcher": []
     },
     {
       "label": "UI: Vite dev server",
       "detail": "Serve the UI for a debug build started outside tauri dev",
       "type": "shell",
-      "command": "npm run dev",
-      "dependsOn": "npm install",
+      "command": "bun run dev",
+      "dependsOn": "bun install",
       "isBackground": true,
       "problemMatcher": {
         "owner": "vite",
@@ -24,8 +24,8 @@
       "label": "Desktop: tauri dev",
       "detail": "Build and run the desktop app; Rust changes rebuild and restart it",
       "type": "shell",
-      "command": "npm run tauri dev",
-      "dependsOn": "npm install",
+      "command": "bun run tauri dev",
+      "dependsOn": "bun install",
       "problemMatcher": ["$rustc"],
       "group": "build"
     },
@@ -41,16 +41,16 @@
       "label": "Android: tauri android dev",
       "detail": "Build for the running emulator or a USB device and install it",
       "type": "shell",
-      "command": "npm run tauri android dev",
-      "dependsOn": "npm install",
+      "command": "bun run tauri android dev",
+      "dependsOn": "bun install",
       "problemMatcher": ["$rustc"],
       "group": "build"
     },
     {
       "label": "Android: build debug APK",
       "type": "shell",
-      "command": "npm run tauri android build -- --debug --target aarch64 --apk",
-      "dependsOn": "npm install",
+      "command": "bun run tauri android build --debug --target aarch64 --apk",
+      "dependsOn": "bun install",
       "problemMatcher": ["$rustc"],
       "group": "build"
     },
