@@ -292,23 +292,27 @@ select {
   padding: 8px 14px;
 }
 
-.chips {
+/* Saved values: filled accent chips, so they read differently from the
+   outlined input that adds one. */
+.chips-list {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.chips-list {
-  display: contents;
-  list-style: none;
+.chips-list[hidden] {
+  display: none;
 }
 
 .chips-list li {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--line);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--text);
+  font-weight: 500;
   border-radius: 999px;
   padding: 2px 2px 2px 12px;
 }
@@ -333,7 +337,11 @@ select {
   border-radius: 999px;
 }
 
-.chips .inline-form input {
+.inline-form.add-time {
+  align-self: flex-start;
+}
+
+.inline-form.add-time input {
   width: auto;
 }
 

@@ -468,15 +468,26 @@ $("theme").addEventListener("click", async (e) => {
 // Nudge times.
 let nudgeTimes = [];
 
+// "HH:MM" as the time input shows it, e.g. 11:00 PM.
+function formatTimeOfDay(time) {
+  const [hours, minutes] = time.split(":").map(Number);
+  return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 function renderNudgeTimes() {
+  $("nudge-times").hidden = nudgeTimes.length === 0;
   $("nudge-times").replaceChildren(
     ...nudgeTimes.map((time) => {
+      const label = formatTimeOfDay(time);
       const li = document.createElement("li");
-      li.append(time);
+      li.append(label);
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "icon";
-      remove.setAttribute("aria-label", `Remove ${time}`);
+      remove.setAttribute("aria-label", `Remove ${label}`);
       remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
       remove.addEventListener("click", () => saveNudgeTimes(nudgeTimes.filter((t) => t !== time)));
       li.append(remove);
@@ -499,7 +510,10 @@ async function saveNudgeTimes(times) {
 $("nudge-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const time = $("nudge-at").value; // "HH:MM"
-  if (time) saveNudgeTimes([...nudgeTimes, time]);
+  if (time) {
+    saveNudgeTimes([...nudgeTimes, time]);
+    e.target.reset();
+  }
 });
 
 // Model.

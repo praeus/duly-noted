@@ -69,13 +69,11 @@
 
       <div class="setting stacked">
         <span>Nudges</span>
-        <div class="chips">
-          <ul id="nudge-times" class="chips-list"></ul>
-          <form id="nudge-form" class="inline-form">
-            <input id="nudge-at" type="time" required aria-label="Nudge time" />
-            <button type="submit">Add</button>
-          </form>
-        </div>
+        <ul id="nudge-times" class="chips-list" aria-label="Nudge times"></ul>
+        <form id="nudge-form" class="inline-form add-time">
+          <input id="nudge-at" type="time" required aria-label="New nudge time" />
+          <button type="submit">Add</button>
+        </form>
       </div>
 
       <div class="setting">
