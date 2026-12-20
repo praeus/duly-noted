@@ -72,6 +72,11 @@ CREATE TABLE setting (
 -- A done note still shows, but no longer sends reminders or nudges.
 ALTER TABLE note ADD COLUMN done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1));
 "#,
+    r#"
+-- The words a reminder was found from in its note's text; NULL when it was
+-- added by hand.
+ALTER TABLE reminder ADD COLUMN phrase TEXT;
+"#,
 ];
 
 const NOTE_COLUMNS: &str =
@@ -79,9 +84,10 @@ const NOTE_COLUMNS: &str =
 /// `NOTE_COLUMNS` unqualified, for RETURNING.
 const NOTE_FIELDS: &str = "id, text, created_at, modified_at, notified_at, deleted, done";
 const NOTE_COLUMN_COUNT: i32 = 7;
-const REMINDER_COLUMNS: &str = "r.id, r.note_id, r.remind_at, r.notified_at, r.created_at";
-const REMINDER_FIELDS: &str = "id, note_id, remind_at, notified_at, created_at";
-const REMINDER_COLUMN_COUNT: i32 = 5;
+const REMINDER_COLUMNS: &str =
+    "r.id, r.note_id, r.remind_at, r.notified_at, r.created_at, r.phrase";
+const REMINDER_FIELDS: &str = "id, note_id, remind_at, notified_at, created_at, phrase";
+const REMINDER_COLUMN_COUNT: i32 = 6;
 
 /// Local libSQL-backed [`DBManager`].
 ///
@@ -153,6 +159,32 @@ impl LocalDBManager {
         match rows.next().await? {
             Some(row) => Ok(Some(reminder_from_row(&row, 0)?)),
             None => Ok(None),
+        }
+    }
+}
+
+impl LocalDBManager {
+    async fn insert_reminder(
+        &self,
+        note_id: NoteId,
+        remind_at: i64,
+        phrase: Option<&str>,
+    ) -> Result<Reminder> {
+        let result = self
+            .reminder_query(
+                &format!(
+                    "INSERT INTO reminder (note_id, remind_at, created_at, phrase)
+                     VALUES (?1, ?2, ?3, ?4)
+                     RETURNING {REMINDER_FIELDS}"
+                ),
+                params![note_id, remind_at, now_ms(), phrase],
+            )
+            .await;
+        match result {
+            Ok(Some(reminder)) => Ok(reminder),
+            Ok(None) => Err(Error::Db("insert returned no row".into())),
+            Err(Error::Db(msg)) if msg.contains("FOREIGN KEY") => Err(note_not_found(note_id)),
+            Err(e) => Err(e),
         }
     }
 }
@@ -378,21 +410,16 @@ impl DBManager for LocalDBManager {
     // ----- reminders -----------------------------------------------------
 
     async fn add_reminder(&self, note_id: NoteId, remind_at: i64) -> Result<Reminder> {
-        let result = self
-            .reminder_query(
-                &format!(
-                    "INSERT INTO reminder (note_id, remind_at, created_at) VALUES (?1, ?2, ?3)
-                     RETURNING {REMINDER_FIELDS}"
-                ),
-                [note_id, remind_at, now_ms()],
-            )
-            .await;
-        match result {
-            Ok(Some(reminder)) => Ok(reminder),
-            Ok(None) => Err(Error::Db("insert returned no row".into())),
-            Err(Error::Db(msg)) if msg.contains("FOREIGN KEY") => Err(note_not_found(note_id)),
-            Err(e) => Err(e),
-        }
+        self.insert_reminder(note_id, remind_at, None).await
+    }
+
+    async fn add_reminder_from_text(
+        &self,
+        note_id: NoteId,
+        remind_at: i64,
+        phrase: &str,
+    ) -> Result<Reminder> {
+        self.insert_reminder(note_id, remind_at, Some(phrase)).await
     }
 
     async fn get_reminder(&self, id: ReminderId) -> Result<Option<Reminder>> {
@@ -424,7 +451,7 @@ impl DBManager for LocalDBManager {
     async fn update_reminder(&self, id: ReminderId, remind_at: i64) -> Result<Reminder> {
         self.reminder_query(
             &format!(
-                "UPDATE reminder SET remind_at = ?2, notified_at = NULL WHERE id = ?1
+                "UPDATE reminder SET remind_at = ?2, notified_at = NULL, phrase = NULL WHERE id = ?1
                  RETURNING {REMINDER_FIELDS}"
             ),
             [id, remind_at],
@@ -572,6 +599,7 @@ async fn load_settings(conn: &Connection) -> Result<Settings> {
         llm: section(&mut stored, "llm"),
         transcription: section(&mut stored, "transcription"),
         nudge: section(&mut stored, "nudge"),
+        reminders: section(&mut stored, "reminders"),
     };
     if let Err(e) = settings.validate() {
         tracing::warn!("stored settings are invalid ({e}); using the defaults");
@@ -670,6 +698,7 @@ fn reminder_from_row(row: &Row, at: i32) -> Result<Reminder> {
         remind_at: row.get(at + 2)?,
         notified_at: row.get(at + 3)?,
         created_at: row.get(at + 4)?,
+        phrase: row.get(at + 5)?,
     })
 }
 

@@ -19,9 +19,13 @@ type Result<T> = std::result::Result<T, Error>;
 
 // ----- notes -------------------------------------------------------------
 
+/// Store a new note, with a reminder for each date or time in its text.
 #[tauri::command]
 pub async fn note_create(state: State<'_, AppState>, text: String) -> Result<Note> {
-    state.0.db().create_note(&text).await
+    let db = state.0.db();
+    let note = db.create_note(&text).await?;
+    remind_from_text(db.as_ref(), &note, None).await;
+    Ok(note)
 }
 
 #[tauri::command]
@@ -29,9 +33,22 @@ pub async fn note_get(state: State<'_, AppState>, id: NoteId) -> Result<Option<N
     state.0.db().get_note(id).await
 }
 
+/// Replace a note's text, and its reminders found in the text to match.
 #[tauri::command]
 pub async fn note_update(state: State<'_, AppState>, id: NoteId, text: String) -> Result<Note> {
-    state.0.db().update_note(id, &text).await
+    let db = state.0.db();
+    let old = db.get_note(id).await?;
+    let note = db.update_note(id, &text).await?;
+    remind_from_text(db.as_ref(), &note, old.as_ref().map(|n| n.text.as_str())).await;
+    Ok(note)
+}
+
+/// Reminders from the note's text. The note is saved either way, so a
+/// failure here is only logged.
+async fn remind_from_text(db: &dyn app_core::DBManager, note: &Note, old_text: Option<&str>) {
+    if let Err(e) = app_core::text_reminders::sync(db, note, old_text).await {
+        tracing::warn!("reminders from the text of note {}: {e}", note.id);
+    }
 }
 
 /// Soft-delete (move to the trash).

@@ -9,7 +9,7 @@ import {
   type NoteId,
   type Reminder,
 } from "../lib/api";
-import { formatDateTime, nextHour, toLocalInput } from "../lib/format";
+import { formatDateTime, nextHour, remindersSet, toLocalInput } from "../lib/format";
 import { BellIcon, CloseIcon } from "./Icons";
 import { Panel } from "./Panel";
 import { useToast } from "./Toast";
@@ -44,17 +44,27 @@ export function Editor({
       .catch(report);
   }, [id, onBack, report]);
 
-  // Save on close (unmount), with the latest text.
-  const latest = useRef({ note, text, onSaved });
-  latest.current = { note, text, onSaved };
+  // Save on close (unmount), with the latest text. Saving may add reminders
+  // for dates in the text: say so, as the panel is gone by then.
+  const latest = useRef({ note, text, reminders, onSaved });
+  latest.current = { note, text, reminders, onSaved };
   useEffect(
     () => () => {
-      const { note, text, onSaved } = latest.current;
+      const { note, text, reminders, onSaved } = latest.current;
       if (note && text !== note.text && text.trim()) {
-        updateNote(note.id, text).then(onSaved, report);
+        const before = new Set(reminders.map((r) => r.id));
+        updateNote(note.id, text)
+          .then(() => {
+            onSaved();
+            return listReminders(note.id);
+          })
+          .then((after) => {
+            const found = remindersSet(after.filter((r) => !before.has(r.id) && r.phrase !== null));
+            if (found) toast(found);
+          }, report);
       }
     },
-    [report],
+    [report, toast],
   );
 
   const refreshReminders = async () => setReminders(await listReminders(id));
@@ -87,7 +97,10 @@ export function Editor({
       <ul className="reminders">
         {reminders.map((r) => (
           <li key={r.id} className={r.notified_at !== null || r.remind_at <= Date.now() ? "past" : undefined}>
-            <time dateTime={new Date(r.remind_at).toISOString()}>{formatDateTime(r.remind_at)}</time>
+            <span>
+              <time dateTime={new Date(r.remind_at).toISOString()}>{formatDateTime(r.remind_at)}</time>
+              {r.phrase !== null && <q>{r.phrase}</q>}
+            </span>
             <button type="button" className="icon" aria-label="Delete reminder" onClick={() => remove(r.id)}>
               <CloseIcon />
             </button>

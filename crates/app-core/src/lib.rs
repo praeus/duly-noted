@@ -11,11 +11,13 @@
 //! this crate need not depend on `app-surface` directly; code that only
 //! consumes the services should depend on `app-surface` alone.
 
+pub mod dates;
 pub mod db;
 pub mod llm;
 pub mod manager;
 pub mod models;
 pub mod suggest;
+pub mod text_reminders;
 pub mod transcription;
 
 pub use app_surface::*;
