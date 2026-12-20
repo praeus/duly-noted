@@ -184,7 +184,7 @@ pub struct ModelPreset {
     pub file_name: &'static str,
 }
 
-pub const DEFAULT_MODEL: &str = "qwen2.5-0.5b";
+pub const DEFAULT_MODEL: &str = "gemma-3-1b";
 
 /// Small instruction-tuned models (GGUF, Q4_K_M) that run on device with
 /// llama.cpp, smallest first.

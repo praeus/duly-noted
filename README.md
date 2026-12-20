@@ -100,8 +100,8 @@ Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
 
 | id | Size | For |
 |---|---|---|
-| `qwen2.5-0.5b` (default) | 490 MB | Fastest; any phone |
-| `gemma-3-1b` | 806 MB | Best for phones |
+| `qwen2.5-0.5b` | 490 MB | Fastest; any phone |
+| `gemma-3-1b` (default) | 806 MB | Best for phones |
 | `llama-3.2-1b` | 808 MB | Phones |
 | `llama-3.2-3b` | 2.0 GB | Recent phones and laptops |
 | `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
