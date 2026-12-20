@@ -280,6 +280,10 @@ fn services(base: &ManagerConfig, settings: &Settings) -> Services {
                 return None;
             }
             let mut config = base.clone();
+            config.context_size = settings.llm.context_size;
+            if let Some(threads) = settings.llm.threads {
+                config.threads = Some(threads as i32);
+            }
             match settings.llm.model_source() {
                 Ok(ModelSource::Download { url, file_name }) => {
                     config.model = crate::ModelFile::new(url, file_name);

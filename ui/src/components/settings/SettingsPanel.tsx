@@ -1,4 +1,5 @@
 import type { Settings, SettingsPatch, Theme } from "../../lib/api";
+import { ForwardIcon } from "../Icons";
 import { Panel } from "../Panel";
 import { Segmented } from "../Segmented";
 import { ModelSetting } from "./ModelSetting";
@@ -19,10 +20,12 @@ export function SettingsPanel({
   settings,
   update,
   onBack,
+  onOpenLlm,
 }: {
   settings: Settings;
   update: (patch: SettingsPatch) => Promise<void>;
   onBack: () => void;
+  onOpenLlm: () => void;
 }) {
   return (
     <Panel onBack={onBack}>
@@ -53,6 +56,15 @@ export function SettingsPanel({
       </div>
 
       <ModelSetting llm={settings.llm} onChange={(llm) => update({ llm })} />
+
+      {settings.llm.enabled && (
+        <div className="setting">
+          <button type="button" className="link-row" onClick={onOpenLlm}>
+            Advanced LLM settings
+            <ForwardIcon />
+          </button>
+        </div>
+      )}
     </Panel>
   );
 }

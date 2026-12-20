@@ -216,6 +216,10 @@ svg {
   margin: 0 auto;
 }
 
+.panel {
+  overflow-y: auto;
+}
+
 .panel[hidden] {
   display: none;
 }
@@ -270,6 +274,33 @@ svg {
   justify-content: space-between;
   gap: 12px;
   padding: 0 4px;
+}
+
+/* A row that opens another panel. */
+button.link-row {
+  width: 100%;
+  justify-content: space-between;
+  border: none;
+  border-radius: 0;
+  background: none;
+  padding: 2px 0;
+}
+
+button.link-row svg {
+  color: var(--muted);
+}
+
+.panel textarea.prompt {
+  flex: none;
+  resize: vertical;
+}
+
+input.number {
+  width: 7.5rem;
+  flex: none;
+  padding: 8px 14px;
+  border-radius: 999px;
+  text-align: right;
 }
 
 .setting.stacked {

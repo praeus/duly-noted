@@ -47,6 +47,26 @@ export interface LlmSettings {
   /** A preset id, or "custom" for `custom_model`. */
   model: string;
   custom_model: string | null;
+  /** System prompt for Suggest. */
+  suggest_prompt: string;
+  /** 0 to 2. */
+  temperature: number;
+  /** 1 to 4096. */
+  max_tokens: number;
+  /** 1 to 1000. */
+  top_k: number;
+  /** Above 0, at most 1. */
+  top_p: number;
+  /** null is random. */
+  seed: number | null;
+  /** 256 to 32768. */
+  context_size: number;
+  /** 1 to 64; null is automatic. */
+  threads: number | null;
+  /** Notes shown to the model, 1 to 100... */
+  sample_size: number;
+  /** ...picked from this many of the latest (sample_size to 1000). */
+  sample_window: number;
 }
 
 export interface Settings {
@@ -56,9 +76,9 @@ export interface Settings {
   nudge: { times: TimeOfDay[] };
 }
 
-/** A JSON Merge Patch of the settings. */
+/** A JSON Merge Patch of the settings: null puts a value back to its default. */
 export type SettingsPatch = {
-  [K in keyof Settings]?: Partial<Settings[K]>;
+  [K in keyof Settings]?: { [F in keyof Settings[K]]?: Settings[K][F] | null };
 };
 
 export interface ModelPreset {

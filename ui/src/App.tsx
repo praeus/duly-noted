@@ -6,9 +6,10 @@ import { Compose } from "./components/Compose";
 import { Editor } from "./components/Editor";
 import { GearIcon } from "./components/Icons";
 import { NoteList } from "./components/NoteList";
+import { LlmPanel } from "./components/settings/LlmPanel";
 import { SettingsPanel } from "./components/settings/SettingsPanel";
 
-type OpenPanel = { kind: "editor"; id: NoteId } | { kind: "settings" };
+type OpenPanel = { kind: "editor"; id: NoteId } | { kind: "settings" } | { kind: "llm" };
 
 export function App() {
   const { settings, update } = useSettings();
@@ -42,7 +43,15 @@ export function App() {
 
       {panel?.kind === "editor" && <Editor key={panel.id} id={panel.id} onBack={close} onSaved={reloadNotes} />}
       {panel?.kind === "settings" && settings && (
-        <SettingsPanel settings={settings} update={update} onBack={close} />
+        <SettingsPanel
+          settings={settings}
+          update={update}
+          onBack={close}
+          onOpenLlm={() => open({ kind: "llm" })}
+        />
+      )}
+      {panel?.kind === "llm" && settings && (
+        <LlmPanel llm={settings.llm} update={(llm) => update({ llm })} onBack={close} />
       )}
     </>
   );

@@ -66,6 +66,18 @@ pub struct LlmSettings {
     pub temperature: f32,
     /// Longest suggestion, in tokens. 1 to 4096.
     pub max_tokens: u32,
+    /// Sample only from this many of the likeliest tokens. 1 to 1000.
+    pub top_k: u32,
+    /// Sample only from the likeliest tokens that together have this
+    /// probability. Above 0, at most 1.
+    pub top_p: f32,
+    /// Fixed sampling seed, for repeatable suggestions; `None` is random.
+    pub seed: Option<u32>,
+    /// Context window in tokens (prompt + response), 256 to 32768. Capped
+    /// at what the model was trained for.
+    pub context_size: u32,
+    /// CPU threads, 1 to 64; `None` uses half the logical CPUs (1 to 8).
+    pub threads: Option<u32>,
     /// How many notes to show the model, 1 to 100...
     pub sample_size: u32,
     /// ...picked from this many of the most recent ones (at least
@@ -88,6 +100,11 @@ impl Default for LlmSettings {
                 .into(),
             temperature: MAX_TEMPERATURE,
             max_tokens: 160,
+            top_k: 40,
+            top_p: 0.95,
+            seed: None,
+            context_size: 4096,
+            threads: None,
             sample_size: 8,
             sample_window: 50,
         }
@@ -101,6 +118,18 @@ impl LlmSettings {
         }
         if !(1..=4096).contains(&self.max_tokens) {
             return invalid("llm.max_tokens must be between 1 and 4096");
+        }
+        if !(1..=1000).contains(&self.top_k) {
+            return invalid("llm.top_k must be between 1 and 1000");
+        }
+        if !(self.top_p > 0.0 && self.top_p <= 1.0) {
+            return invalid("llm.top_p must be above 0 and at most 1");
+        }
+        if !(256..=32768).contains(&self.context_size) {
+            return invalid("llm.context_size must be between 256 and 32768");
+        }
+        if self.threads.is_some_and(|t| !(1..=64).contains(&t)) {
+            return invalid("llm.threads must be between 1 and 64");
         }
         if !(1..=100).contains(&self.sample_size) {
             return invalid("llm.sample_size must be between 1 and 100");
