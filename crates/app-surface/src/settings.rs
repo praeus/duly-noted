@@ -17,11 +17,13 @@ pub struct Settings {
     pub llm: LlmSettings,
     pub transcription: TranscriptionSettings,
     pub nudge: NudgeSettings,
+    pub reminders: ReminderSettings,
 }
 
 impl Settings {
     /// Names of the top-level sections, as stored.
-    pub const SECTIONS: [&'static str; 4] = ["appearance", "llm", "transcription", "nudge"];
+    pub const SECTIONS: [&'static str; 5] =
+        ["appearance", "llm", "transcription", "nudge", "reminders"];
 
     /// Check every value, and put the nudge times in order without
     /// duplicates. Fails with `InvalidArgument` naming the first bad field.
@@ -301,6 +303,26 @@ impl NudgeSettings {
             return invalid("nudge.quiet_hours must be at most a year");
         }
         Ok(())
+    }
+}
+
+/// Reminders found in a note's text ("call Sam tomorrow at 3pm").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReminderSettings {
+    /// Add a reminder for each date or time written in a note when it is
+    /// saved.
+    pub from_text: bool,
+    /// The time for a date written without one ("Friday").
+    pub default_time: TimeOfDay,
+}
+
+impl Default for ReminderSettings {
+    fn default() -> Self {
+        Self {
+            from_text: true,
+            default_time: TimeOfDay::new(9, 0).unwrap(),
+        }
     }
 }
 

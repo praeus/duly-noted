@@ -14,6 +14,7 @@ speech-to-text (sherpa-onnx + SenseVoice).
 - [x] Suggest (LLM prompt over a sample of recent notes)
 - [x] Settings button and page: theme, nudge times, model (preset or custom GGUF URL/file)
 - [x] Settings page: transcription on/off, "No model" (both delete their model files)
+- [x] Reminders from dates and times written in a note ("tomorrow at 3pm")
 - [ ] Notifications on desktop and Android: reminders and nudges
 
 ## Layout
@@ -76,12 +77,22 @@ Blank text is refused. Search requires every word, the last as a prefix
 (search-as-you-type), ignores diacritics and takes punctuation literally.
 
 **Reminders** belong to a note (any number per note; purged with it):
-`id`, `note_id`, `remind_at`, `notified_at` (`None` while pending).
-`add_reminder`, `get_reminder`, `reminders_for(note)`, `update_reminder`
-(makes it pending again), `delete_reminder`. For the scheduler:
+`id`, `note_id`, `remind_at`, `notified_at` (`None` while pending), and
+`phrase`: the words it was found from in the note's text (`None` if added by
+hand). `add_reminder`, `add_reminder_from_text`, `get_reminder`,
+`reminders_for(note)`, `update_reminder` (makes it pending again and clears
+`phrase`), `delete_reminder`. For the scheduler:
 `due_reminders(now)` (pending, with their notes), `next_reminder_at()` and
 `mark_reminder_notified` (also stamps the note). Reminders on deleted or
 done notes never come due.
+
+**Reminders from text** (`app-core` `dates` and `text_reminders`): saving a
+note (`note_create`, `note_update`) adds a reminder for each date or time
+newly written in it, by fixed English rules ("tomorrow at 3pm", "Friday
+morning", "Dec 25", "12/25/2026", "in 2 hours"; see `dates.rs` for how
+ambiguous text resolves), and deletes pending ones whose words were removed.
+Phrases left unchanged are not looked at again, so a reminder the user
+deleted or moved stays that way.
 
 **Settings** are typed (`Settings` in `app-surface`) with a default for every
 field, stored one row per section:
@@ -92,6 +103,7 @@ field, stored one row per section:
 | `llm` | `enabled`, `model` (a preset id or `custom`), `custom_model` (GGUF URL or absolute path), `suggest_prompt`, `temperature`, `max_tokens`, `sample_size`, `sample_window` |
 | `transcription` | `enabled`, `language` (`auto`, `en`, `zh`, `ja`, `ko`, `yue`), `use_itn` |
 | `nudge` | `enabled`, `times` (`["HH:MM", ...]`, local), `quiet_hours` |
+| `reminders` | `from_text` (add reminders for dates written in notes), `default_time` (`"HH:MM"`, for a date without a time) |
 
 `get_settings`, `update_settings(patch)` (JSON Merge Patch: `null` restores a
 default; the result is validated and nothing changes if it is invalid) and

@@ -23,6 +23,13 @@ export function formatDateTime(ms: number): string {
   });
 }
 
+/** A toast for reminders just found in a note's text, or null for none. */
+export function remindersSet(added: { remind_at: number }[]): string | null {
+  if (added.length === 0) return null;
+  if (added.length > 1) return `${added.length} reminders set`;
+  return `Reminder set for ${formatDateTime(added[0].remind_at)}`;
+}
+
 /** "HH:MM" in the user's locale, such as "11:00 PM". */
 export function formatTimeOfDay(time: string): string {
   const [hours, minutes] = time.split(":").map(Number);

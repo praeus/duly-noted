@@ -39,6 +39,10 @@ pub struct Reminder {
     /// When the notification went out; `None` while pending.
     pub notified_at: Option<i64>,
     pub created_at: i64,
+    /// The words in the note's text it was found from, such as "tomorrow at
+    /// 3pm"; `None` for a reminder added by hand (or moved by hand since).
+    #[serde(default)]
+    pub phrase: Option<String>,
 }
 
 impl Reminder {
@@ -194,11 +198,19 @@ pub trait DBManager: Send + Sync {
 
     /// Add a reminder to a note. Fails with `NotFound` if the note is absent.
     async fn add_reminder(&self, note_id: NoteId, remind_at: i64) -> Result<Reminder>;
+    /// Add a reminder found in the note's text, recording the words it came
+    /// from. Fails with `NotFound` if the note is absent.
+    async fn add_reminder_from_text(
+        &self,
+        note_id: NoteId,
+        remind_at: i64,
+        phrase: &str,
+    ) -> Result<Reminder>;
     async fn get_reminder(&self, id: ReminderId) -> Result<Option<Reminder>>;
     /// A note's reminders, earliest first.
     async fn reminders_for(&self, note_id: NoteId) -> Result<Vec<Reminder>>;
-    /// Move a reminder, making it pending again. Fails with `NotFound` if
-    /// absent.
+    /// Move a reminder, making it pending again and no longer tied to the
+    /// note's text (`phrase` is cleared). Fails with `NotFound` if absent.
     async fn update_reminder(&self, id: ReminderId, remind_at: i64) -> Result<Reminder>;
     async fn delete_reminder(&self, id: ReminderId) -> Result<bool>;
     /// Pending reminders due at or before `now` on notes that are neither

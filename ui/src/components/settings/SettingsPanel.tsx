@@ -42,6 +42,16 @@ export function SettingsPanel({
       </div>
 
       <div className="setting">
+        <span>Reminders from text</span>
+        <Segmented
+          label="Reminders from text"
+          options={ON_OFF}
+          value={settings.reminders.from_text ? "on" : "off"}
+          onChange={(v) => update({ reminders: { from_text: v === "on" } })}
+        />
+      </div>
+
+      <div className="setting">
         <span>Transcription</span>
         {/* Off stops transcription and deletes its model files. */}
         <Segmented
