@@ -134,11 +134,15 @@ impl LocalManager {
             // Dropping the old manager stops its download or model; one
             // generation in progress runs to its end.
             *self.llm.write().unwrap() = llm;
-            // Turned off by the settings: free the space its models took.
-            if let (None, Some(base)) =
-                (&wanted.llm, self.base.as_ref().and_then(|b| b.llm.as_ref()))
-            {
-                remove_soon(downloaded_llm_files(&base.model_dir));
+            // Free the space of every downloaded model but the one in use:
+            // all of them when the LLM is turned off.
+            if let Some(base) = self.base.as_ref().and_then(|b| b.llm.as_ref()) {
+                let keep = wanted
+                    .llm
+                    .as_ref()
+                    .filter(|c| c.model_dir == base.model_dir)
+                    .map(|c| c.model.file_name.as_str());
+                remove_soon(downloaded_llm_files(&base.model_dir, keep));
             }
         }
         #[cfg(not(feature = "llm"))]
@@ -175,9 +179,10 @@ impl LocalManager {
 }
 
 /// Every model file the LLM may have downloaded into `dir` (also custom
-/// downloads), and their unfinished `.part` downloads.
+/// downloads), and their unfinished `.part` downloads, except `keep` and its
+/// downloads.
 #[cfg(feature = "llm")]
-fn downloaded_llm_files(dir: &Path) -> Vec<PathBuf> {
+fn downloaded_llm_files(dir: &Path, keep: Option<&str>) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -185,11 +190,11 @@ fn downloaded_llm_files(dir: &Path) -> Vec<PathBuf> {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            let name = p
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_lowercase();
+            let file_name = p.file_name().unwrap_or_default().to_string_lossy();
+            if keep.is_some_and(|k| file_name == k || file_name.starts_with(&format!("{k}."))) {
+                return false;
+            }
+            let name = file_name.to_lowercase();
             p.is_file()
                 && (name.ends_with(".gguf") || name.contains(".gguf.") && name.ends_with(".part"))
         })

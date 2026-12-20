@@ -189,6 +189,65 @@ async fn turned_off_services_delete_their_models() {
     ));
 }
 
+/// Switching models deletes the other downloaded models, keeping the one in
+/// use and its download.
+#[cfg(feature = "llm")]
+#[tokio::test]
+async fn switching_models_deletes_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    let preset = |id: &str| {
+        app_core::MODEL_PRESETS
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .file_name
+    };
+    let (first, second) = (preset("qwen2.5-0.5b"), preset("gemma-3-1b"));
+    let first_part = format!("{first}.0123abcd.part");
+    for name in [first, first_part.as_str(), second, "old.gguf", "keep.txt"] {
+        std::fs::write(models.join(name), b"x").unwrap();
+    }
+
+    LocalDBManager::open(dir.path().join("app.db"))
+        .await
+        .unwrap()
+        .update_settings(json!({"llm": {"model": "qwen2.5-0.5b"}}))
+        .await
+        .unwrap();
+    // The kept files are not real models: loading them just fails.
+    let mut config = without_models(dir.path());
+    config.llm = ManagerConfig::new(dir.path()).llm;
+    let manager = LocalManager::start(config).await.unwrap();
+
+    let gone = |path: std::path::PathBuf| async move {
+        for _ in 0..50 {
+            if !path.exists() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        false
+    };
+    assert!(gone(models.join("old.gguf")).await);
+    assert!(gone(models.join(second)).await);
+    assert!(models.join(first).exists());
+    assert!(models.join(&first_part).exists());
+
+    std::fs::write(models.join(second), b"x").unwrap();
+    manager
+        .db()
+        .update_settings(json!({"llm": {"model": "gemma-3-1b"}}))
+        .await
+        .unwrap();
+    manager.apply_settings().await.unwrap();
+    assert!(gone(models.join(first)).await);
+    assert!(gone(models.join(&first_part)).await);
+    assert!(models.join(second).exists());
+    assert!(models.join("keep.txt").exists());
+}
+
 #[tokio::test]
 async fn parts_can_be_swapped() {
     // Any implementation of the traits plugs in, e.g. a future remote client.
