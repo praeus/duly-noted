@@ -1,7 +1,10 @@
 //! Tauri shell: starts the [`LocalManager`] and exposes it to the webview as
-//! commands (see `commands.rs`).
+//! commands (see `commands.rs`), and sends notifications (see `notify.rs`).
 
 mod commands;
+mod notify;
+#[cfg(desktop)]
+mod tray;
 // Only the Android build calls into it (from the watch listener service).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod watch;
@@ -22,8 +25,16 @@ pub fn run() {
         )
         .try_init();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must come first: a second launch shows the window of the app already
+    // running in the tray, rather than starting another.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        tray::show_window(app)
+    }));
+    builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             #[cfg(desktop)]
@@ -32,8 +43,25 @@ pub fn run() {
             let config = ManagerConfig::new(data_dir);
             // Opens the database; the models download and load in the background.
             let manager = tauri::async_runtime::block_on(LocalManager::start(config))?;
-            app.manage(AppState(Arc::new(manager)));
+            let manager: Arc<dyn Manager> = Arc::new(manager);
+            notify::start(app.handle(), manager.db());
+            app.manage(AppState(manager));
+            #[cfg(desktop)]
+            tray::create(app.handle())?;
             Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            // Keep running in the tray, to send notifications.
+            #[cfg(desktop)]
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            // Back from the background: schedule again from the notes as
+            // they are now.
+            #[cfg(mobile)]
+            tauri::WindowEvent::Resumed => window.state::<notify::Notifier>().changed(),
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::note_create,

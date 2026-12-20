@@ -34,7 +34,10 @@ fn copy_android_cxx_shared() {
         .map(|e| e.path())
         .find(|p| p.is_dir())
         .expect("NDK has a prebuilt host toolchain");
-    let source = host.join("sysroot/usr/lib").join(triple).join("libc++_shared.so");
+    let source = host
+        .join("sysroot/usr/lib")
+        .join(triple)
+        .join("libc++_shared.so");
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let dest_dir = manifest.join("gen/android/app/src/main/jniLibs").join(abi);
     if !manifest.join("gen/android").is_dir() {

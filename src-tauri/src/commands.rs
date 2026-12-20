@@ -14,6 +14,7 @@ use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::State;
 
+use crate::notify::Notifier;
 use crate::AppState;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -22,10 +23,15 @@ type Result<T> = std::result::Result<T, Error>;
 
 /// Store a new note, with a reminder for each date or time in its text.
 #[tauri::command]
-pub async fn note_create(state: State<'_, AppState>, text: String) -> Result<Note> {
+pub async fn note_create(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+    text: String,
+) -> Result<Note> {
     let db = state.0.db();
     let note = db.create_note(&text).await?;
     remind_from_text(db.as_ref(), &note, None).await;
+    notifier.changed();
     Ok(note)
 }
 
@@ -36,11 +42,17 @@ pub async fn note_get(state: State<'_, AppState>, id: NoteId) -> Result<Option<N
 
 /// Replace a note's text, and its reminders found in the text to match.
 #[tauri::command]
-pub async fn note_update(state: State<'_, AppState>, id: NoteId, text: String) -> Result<Note> {
+pub async fn note_update(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+    id: NoteId,
+    text: String,
+) -> Result<Note> {
     let db = state.0.db();
     let old = db.get_note(id).await?;
     let note = db.update_note(id, &text).await?;
     remind_from_text(db.as_ref(), &note, old.as_ref().map(|n| n.text.as_str())).await;
+    notifier.changed();
     Ok(note)
 }
 
@@ -54,31 +66,61 @@ async fn remind_from_text(db: &dyn app_core::DBManager, note: &Note, old_text: O
 
 /// Soft-delete (move to the trash).
 #[tauri::command]
-pub async fn note_delete(state: State<'_, AppState>, id: NoteId) -> Result<Note> {
-    state.0.db().delete_note(id).await
+pub async fn note_delete(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+    id: NoteId,
+) -> Result<Note> {
+    let result = state.0.db().delete_note(id).await?;
+    notifier.changed();
+    Ok(result)
 }
 
 #[tauri::command]
-pub async fn note_restore(state: State<'_, AppState>, id: NoteId) -> Result<Note> {
-    state.0.db().restore_note(id).await
+pub async fn note_restore(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+    id: NoteId,
+) -> Result<Note> {
+    let result = state.0.db().restore_note(id).await?;
+    notifier.changed();
+    Ok(result)
 }
 
 /// Mark done (still listed, but no more reminders or nudges) or not done.
 #[tauri::command]
-pub async fn note_set_done(state: State<'_, AppState>, id: NoteId, done: bool) -> Result<Note> {
-    state.0.db().set_note_done(id, done).await
+pub async fn note_set_done(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+    id: NoteId,
+    done: bool,
+) -> Result<Note> {
+    let result = state.0.db().set_note_done(id, done).await?;
+    notifier.changed();
+    Ok(result)
 }
 
 /// Delete for good, with its reminders.
 #[tauri::command]
-pub async fn note_purge(state: State<'_, AppState>, id: NoteId) -> Result<bool> {
-    state.0.db().purge_note(id).await
+pub async fn note_purge(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+    id: NoteId,
+) -> Result<bool> {
+    let result = state.0.db().purge_note(id).await?;
+    notifier.changed();
+    Ok(result)
 }
 
 /// Empty the trash.
 #[tauri::command]
-pub async fn note_purge_deleted(state: State<'_, AppState>) -> Result<u64> {
-    state.0.db().purge_deleted().await
+pub async fn note_purge_deleted(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+) -> Result<u64> {
+    let result = state.0.db().purge_deleted().await?;
+    notifier.changed();
+    Ok(result)
 }
 
 /// A page of notes, newest first: `query` is `{ deleted?, offset?, limit? }`.
@@ -105,11 +147,18 @@ pub async fn note_search(
 #[tauri::command]
 pub async fn reminder_add(
     state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
     note_id: NoteId,
     remind_at: i64,
     repeat: Option<Repeat>,
 ) -> Result<Reminder> {
-    state.0.db().add_reminder(note_id, remind_at, repeat).await
+    let result = state
+        .0
+        .db()
+        .add_reminder(note_id, remind_at, repeat)
+        .await?;
+    notifier.changed();
+    Ok(result)
 }
 
 #[tauri::command]
@@ -120,16 +169,25 @@ pub async fn reminder_list(state: State<'_, AppState>, note_id: NoteId) -> Resul
 #[tauri::command]
 pub async fn reminder_update(
     state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
     id: ReminderId,
     remind_at: i64,
     repeat: Option<Repeat>,
 ) -> Result<Reminder> {
-    state.0.db().update_reminder(id, remind_at, repeat).await
+    let result = state.0.db().update_reminder(id, remind_at, repeat).await?;
+    notifier.changed();
+    Ok(result)
 }
 
 #[tauri::command]
-pub async fn reminder_delete(state: State<'_, AppState>, id: ReminderId) -> Result<bool> {
-    state.0.db().delete_reminder(id).await
+pub async fn reminder_delete(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+    id: ReminderId,
+) -> Result<bool> {
+    let result = state.0.db().delete_reminder(id).await?;
+    notifier.changed();
+    Ok(result)
 }
 
 // ----- settings ----------------------------------------------------------
@@ -142,16 +200,25 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<Settings> {
 /// Merge `patch` into the settings (JSON Merge Patch), restart any service
 /// whose settings changed (the model, ...), and return the settings.
 #[tauri::command]
-pub async fn settings_update(state: State<'_, AppState>, patch: Value) -> Result<Settings> {
+pub async fn settings_update(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+    patch: Value,
+) -> Result<Settings> {
     let settings = state.0.db().update_settings(patch).await?;
     state.0.apply_settings().await?;
+    notifier.changed();
     Ok(settings)
 }
 
 #[tauri::command]
-pub async fn settings_reset(state: State<'_, AppState>) -> Result<Settings> {
+pub async fn settings_reset(
+    state: State<'_, AppState>,
+    notifier: State<'_, Notifier>,
+) -> Result<Settings> {
     let settings = state.0.db().reset_settings().await?;
     state.0.apply_settings().await?;
+    notifier.changed();
     Ok(settings)
 }
 
