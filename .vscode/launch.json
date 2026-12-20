@@ -1,0 +1,40 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Desktop (tauri dev)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "npm install && npm run tauri dev",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Android (tauri android dev)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "npm install && npm run tauri android dev",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Desktop: debug Rust (Windows)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/debug/duly-noted.exe",
+      "cwd": "${workspaceFolder}",
+      "environment": [{ "name": "RUST_LOG", "value": "info" }],
+      "console": "integratedTerminal",
+      "preLaunchTask": "cargo build (desktop)"
+    },
+    {
+      "name": "Desktop: debug Rust (CodeLLDB, macOS/Linux)",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "-p", "duly-noted"],
+        "filter": { "name": "duly-noted", "kind": "bin" }
+      },
+      "cwd": "${workspaceFolder}",
+      "env": { "RUST_LOG": "info" }
+    }
+  ]
+}

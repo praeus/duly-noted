@@ -1,0 +1,376 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f7f7f8;
+  --surface: #ffffff;
+  --text: #1c1d21;
+  --muted: #6b6f76;
+  --line: #e3e4e8;
+  --accent: #2563eb;
+  --accent-text: #ffffff;
+  --danger: #c2410c;
+  --radius: 12px;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+}
+
+/* The theme setting sets data-theme to light or dark; "system" follows the OS. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #131417;
+  --surface: #1c1d21;
+  --text: #e8e9ec;
+  --muted: #9a9ea6;
+  --line: #2c2e34;
+  --accent: #3b7bf6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #131417;
+    --surface: #1c1d21;
+    --text: #e8e9ec;
+    --muted: #9a9ea6;
+    --line: #2c2e34;
+    --accent: #3b7bf6;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+main {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(72px, env(safe-area-inset-bottom));
+}
+
+textarea,
+input,
+button {
+  font: inherit;
+  color: inherit;
+}
+
+textarea,
+input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 12px 14px;
+  outline: none;
+}
+
+textarea:focus,
+input:focus {
+  border-color: var(--accent);
+}
+
+textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+button {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  padding: 8px 18px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+button.active {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+button.icon {
+  border: none;
+  background: none;
+  padding: 6px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+button.icon:hover {
+  color: var(--text);
+  background: var(--line);
+}
+
+svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.compose .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 10px 0 20px;
+}
+
+#search {
+  padding: 8px 14px;
+  border-radius: 999px;
+  margin-bottom: 8px;
+}
+
+.notes,
+.reminders {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.notes li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 4px 12px 14px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.notes li:hover {
+  background: var(--surface);
+}
+
+.notes .body {
+  flex: 1;
+  min-width: 0;
+}
+
+.notes .text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.notes button.done[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.notes li.is-done .text {
+  color: var(--muted);
+}
+
+.notes time,
+.reminders time {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.notes .empty {
+  color: var(--muted);
+  cursor: default;
+  justify-content: center;
+  border: none;
+}
+
+#more {
+  height: 1px;
+}
+
+.panel {
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: max(8px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+.panel textarea {
+  flex: 1;
+  resize: none;
+  min-height: 8rem;
+}
+
+.reminders li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 0 2px 14px;
+}
+
+.reminders li time {
+  font-size: 0.95rem;
+  color: var(--text);
+}
+
+.reminders li.past time {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.reminder-form {
+  display: flex;
+  gap: 8px;
+}
+
+.reminder-form input {
+  flex: 1;
+  padding: 8px 14px;
+  border-radius: 999px;
+}
+
+#open-settings {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  padding: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 8px #0002;
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 4px;
+}
+
+.setting.stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.panel .setting + .setting {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+select {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 8px 14px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chips-list {
+  display: contents;
+  list-style: none;
+}
+
+.chips-list li {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 2px 2px 2px 12px;
+}
+
+.chips-list .icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.inline-form {
+  display: flex;
+  gap: 8px;
+}
+
+.inline-form[hidden] {
+  display: none;
+}
+
+.inline-form input {
+  flex: 1;
+  padding: 8px 14px;
+  border-radius: 999px;
+}
+
+.chips .inline-form input {
+  width: auto;
+}
+
+.status {
+  color: var(--muted);
+  padding: 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px;
+  background: var(--surface);
+}
+
+.segmented button {
+  border: none;
+  background: none;
+  padding: 6px 14px;
+}
+
+.segmented button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  max-width: min(90vw, 480px);
+  background: var(--text);
+  color: var(--bg);
+  padding: 10px 16px;
+  border-radius: var(--radius);
+  font-size: 0.9rem;
+}

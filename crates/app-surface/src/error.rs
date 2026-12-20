@@ -1,0 +1,83 @@
+use serde::Serialize;
+
+/// Errors returned by every manager.
+///
+/// Serializes as `{ "kind": "...", "message": "..." }` so it can cross the
+/// Tauri IPC boundary as is.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A storage backend failure, as text so this crate needs no database
+    /// dependency. (`app-surface/libsql` adds `From<libsql::Error>`.)
+    #[error("database error: {0}")]
+    Db(String),
+
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
+
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("download failed: {0}")]
+    Download(String),
+
+    /// The model is still downloading/loading, or failed to.
+    #[error("model unavailable: {0}")]
+    ModelUnavailable(String),
+
+    #[error("llm error: {0}")]
+    Llm(String),
+
+    #[error("transcription error: {0}")]
+    Transcription(String),
+
+    #[error("audio error: {0}")]
+    Audio(String),
+
+    /// The service's background task is gone (shut down or panicked).
+    #[error("service stopped: {0}")]
+    ServiceStopped(&'static str),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg(feature = "libsql")]
+impl From<libsql::Error> for Error {
+    fn from(e: libsql::Error) -> Self {
+        Error::Db(e.to_string())
+    }
+}
+
+impl Error {
+    /// Stable, machine readable name of the variant.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Error::Db(_) => "db",
+            Error::NotFound(_) => "not_found",
+            Error::InvalidArgument(_) => "invalid_argument",
+            Error::Json(_) => "json",
+            Error::Io(_) => "io",
+            Error::Download(_) => "download",
+            Error::ModelUnavailable(_) => "model_unavailable",
+            Error::Llm(_) => "llm",
+            Error::Transcription(_) => "transcription",
+            Error::Audio(_) => "audio",
+            Error::ServiceStopped(_) => "service_stopped",
+        }
+    }
+}
+
+impl Serialize for Error {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("Error", 2)?;
+        s.serialize_field("kind", self.kind())?;
+        s.serialize_field("message", &self.to_string())?;
+        s.end()
+    }
+}

@@ -1,2 +1,188 @@
 # duly-noted
-Note taking and reminder app for Android and Desktop with transcription and suggestions using on-device models
+
+Note taking and reminder app for Android and Desktop (Tauri 2) with
+transcription and suggestions using on-device models: SQLite (libSQL) storage
+of notes, reminders and settings with FTS5 search, a local LLM (llama.cpp) and
+speech-to-text (sherpa-onnx + SenseVoice).
+
+## Status
+
+- [x] LLM and transcription services
+- [x] `DBManager` for notes, reminders and settings, with Tauri commands
+- [x] Notes UI: text box with Suggest / Transcribe / Note, paginated and
+      searchable list, editor panel with reminders
+- [x] Suggest (LLM prompt over a sample of recent notes)
+- [x] Settings button and page: theme, nudge times, model (preset or custom GGUF URL/file)
+- [x] Settings page: transcription on/off, "No model" (both delete their model files)
+- [ ] Notifications on desktop and Android: reminders and nudges
+
+## Layout
+
+```
+crates/app-surface/   the service surface: Manager, DBManager, LLMManager,
+                      TranscriptionManager traits, their types and Error
+                      (no native deps; share this with UIs, clients, other crates)
+crates/app-core/      local implementations (no Tauri dependency); re-exports the surface
+  src/manager.rs      LocalManager + ManagerConfig
+  src/db/             LocalDBManager (libSQL): notes, reminders, settings
+  src/llm/            LocalLLMManager (llama.cpp)
+  src/transcription/  LocalTranscriptionManager (sherpa-onnx)
+  src/models.rs       model download
+  tests/              db, llm, transcription and manager tests
+src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
+  gen/android/        generated Android project (`tauri android init`)
+ui/                   frontend: static HTML/CSS/JS, no build step
+```
+
+## Services
+
+The traits live in `app-surface`, which depends only on serde, futures,
+async-trait, thiserror and hound, so code outside the core (a UI crate, a
+remote client, another service) can use them without pulling in libSQL,
+llama.cpp or onnxruntime. `app-core` implements them and re-exports the whole
+surface, so `app_core::DBManager` and `app_surface::DBManager` are the same
+trait.
+
+Everything is reached through `Manager`, whose sub-managers are trait objects:
+`db()` → `DBManager`, `llm()` → `LLMManager`, `transcription()` →
+`TranscriptionManager`. All methods are async (tokio). `LocalManager` runs
+them in-process; `LocalManager::from_parts` accepts any implementations, so a
+client for a remote service can replace a local one later.
+
+### DBManager
+
+Three kinds of record, in a schema versioned with `PRAGMA user_version`
+(migrations in `crates/app-core/src/db/local.rs`). All times are Unix
+milliseconds.
+
+**Notes** are text blobs with no title: `id`, `text`, `created_at`,
+`modified_at`, `notified_at` (last reminder or nudge about it), a `deleted`
+flag for soft delete, and a `done` flag: a done note stays listed but sends
+no reminders or nudges. Ids are never reused.
+
+| | |
+|---|---|
+| Write | `create_note`, `update_note` (bumps `modified_at`), `delete_note` / `restore_note` (the flag), `purge_note`, `purge_deleted` (empty the trash), `set_note_done`, `mark_note_notified` |
+| Read | `get_note`; `list_notes` (newest first) and `search_notes` (FTS5, best match first, with a snippet), both paged by `NoteQuery { deleted: exclude/include/only, offset, limit }` |
+| Notifications | `sample_notes(count, window)`: random notes from the most recent ones, for Suggest; `nudge_candidate(quiet_since)`: a random note not notified about since then |
+
+Blank text is refused. Search requires every word, the last as a prefix
+(search-as-you-type), ignores diacritics and takes punctuation literally.
+
+**Reminders** belong to a note (any number per note; purged with it):
+`id`, `note_id`, `remind_at`, `notified_at` (`None` while pending).
+`add_reminder`, `get_reminder`, `reminders_for(note)`, `update_reminder`
+(makes it pending again), `delete_reminder`. For the scheduler:
+`due_reminders(now)` (pending, with their notes), `next_reminder_at()` and
+`mark_reminder_notified` (also stamps the note). Reminders on deleted or
+done notes never come due.
+
+**Settings** are typed (`Settings` in `app-surface`) with a default for every
+field, stored one row per section:
+
+| Section | Fields |
+|---|---|
+| `appearance` | `theme` (`system`, `light`, `dark`) |
+| `llm` | `enabled`, `model` (a preset id or `custom`), `custom_model` (GGUF URL or absolute path), `suggest_prompt`, `temperature`, `max_tokens`, `sample_size`, `sample_window` |
+| `transcription` | `enabled`, `language` (`auto`, `en`, `zh`, `ja`, `ko`, `yue`), `use_itn` |
+| `nudge` | `enabled`, `times` (`["HH:MM", ...]`, local), `quiet_hours` |
+
+`get_settings`, `update_settings(patch)` (JSON Merge Patch: `null` restores a
+default; the result is validated and nothing changes if it is invalid) and
+`reset_settings`. A stored section that no longer parses falls back to its
+defaults, so the app always starts.
+
+`LocalManager` starts the LLM and transcriber from the stored settings, and
+`Manager::apply_settings` (called by the `settings_update` command) restarts
+whichever one's settings changed. Turning one off (`llm.enabled` or
+`transcription.enabled` false: "No model" and Transcription Off in the
+settings panel) stops it and deletes its downloaded model files; the UI
+disables Suggest or Transcribe.
+
+Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
+
+| id | Size | For |
+|---|---|---|
+| `qwen2.5-0.5b` | 490 MB | Fastest; any phone |
+| `gemma-3-1b` (default) | 806 MB | Best for phones |
+| `llama-3.2-1b` | 808 MB | Phones |
+| `llama-3.2-3b` | 2.0 GB | Recent phones and laptops |
+| `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
+
+### LLMManager
+
+`prompt(text, options) -> String` and `prompt_stream(text, options) ->
+Stream<String>` (dropping the stream stops generation). `GenerateOptions` has
+system prompt, max tokens, temperature/top-k/top-p, seed, and `raw` to skip the
+chat template. On start a tokio task downloads the model if needed
+(Qwen2.5-0.5B-Instruct Q4_K_M, ~490 MB), loads it on the blocking pool, then
+serves queued requests one at a time. `status()` reports
+pending/downloading (with progress)/loading/ready/failed; requests made
+before the model is ready wait for it.
+
+### TranscriptionManager
+
+`transcribe(AudioClip)` and `transcribe_wav(bytes)` return text, language and
+tokens. `AudioClip` is mono f32 at any sample rate (resampled internally);
+WAV decoding mixes channels down. Same background task design as the LLM,
+with SenseVoice int8 (~240 MB, zh/en/ja/ko/yue). SenseVoice is an offline
+model, so there is no streaming; sherpa-onnx's VAD could chunk live audio
+into clips if that is needed later.
+
+Models are stored under `<app data dir>/models`.
+
+## Tauri commands
+
+`note_create/get/update/delete/restore/set_done/purge/purge_deleted/list/search`,
+`note_suggest` (streams a suggestion like `llm_prompt_stream`),
+`note_suggest_clean`,
+`reminder_add/list/update/delete`, `settings_get/update/reset`,
+`llm_models` (the presets), `llm_status`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" |
+"done" | "error"}` over a `Channel`), `transcription_status`, `transcribe`
+(samples + sample rate), `transcribe_pcm16` (raw 16-bit PCM body, rate in a
+`sample-rate` header), `transcribe_wav`. Errors are `{kind, message}`.
+
+```js
+const { invoke, Channel } = window.__TAURI__.core;
+const note = await invoke("note_create", { text: "Call the dentist" });
+await invoke("reminder_add", { noteId: note.id, remindAt: Date.now() + 3600e3 });
+const page = await invoke("note_list", { query: { offset: 0, limit: 20 } });
+const hits = await invoke("note_search", { text: "dent" });
+await invoke("settings_update", { patch: { nudge: { times: ["09:00", "18:00"] } } });
+```
+
+## Building
+
+Prerequisites: Rust with the Android targets, Node, CMake, LLVM
+(`LIBCLANG_PATH`), Visual Studio Build Tools on Windows, and for Android the
+SDK + NDK with `ANDROID_HOME` and `NDK_HOME` set.
+
+```
+npm install
+npm run tauri dev                                    # desktop
+npm run tauri build                                  # desktop installer
+npm run tauri android dev                            # emulator or USB device
+npm run tauri android build -- --target aarch64 --apk  # Android
+```
+
+Android emulator: create an x86_64 virtual device in Android Studio (Device
+Manager), install the Rust target (`rustup target add x86_64-linux-android`),
+start it (`emulator -avd <name>`, names from `emulator -list-avds`), then run
+`npm run tauri android dev`, which builds for it, installs and starts the app.
+For a phone, enable USB debugging and plug it in instead.
+
+In VS Code, the Run and Debug view has `Desktop (tauri dev)` and
+`Android (tauri android dev)`, plus a native Rust debugger for the desktop app
+(`cppvsdbg` on Windows, CodeLLDB elsewhere). Tasks (Terminal > Run Task) start
+the emulator and build a debug APK.
+
+## Tests
+
+```
+cargo test -p app-core                       # fast tests (no model downloads)
+cargo test -p app-core -- --include-ignored  # also the model tests
+cargo test -p app-core --no-default-features # database only, no native ML deps
+```
+
+The model tests download ~730 MB into `target/test-models` once (override
+with `APP_CORE_MODEL_DIR`).

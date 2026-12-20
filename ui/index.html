@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Duly Noted</title>
+    <script>
+      // Apply the saved theme before the first paint (app.js keeps it current).
+      document.documentElement.dataset.theme = localStorage.getItem("theme") || "system";
+    </script>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main id="main">
+      <section class="compose">
+        <textarea id="draft" rows="4" placeholder="Note something" aria-label="New note"></textarea>
+        <div class="actions">
+          <button id="suggest" type="button">Suggest</button>
+          <button id="transcribe" type="button">Transcribe</button>
+          <button id="note" type="button" class="primary">Note</button>
+        </div>
+      </section>
+
+      <input id="search" type="search" placeholder="Search" aria-label="Search notes" />
+      <ul id="notes" class="notes"></ul>
+      <div id="more" aria-hidden="true"></div>
+    </main>
+
+    <section id="editor" class="panel" hidden>
+      <header>
+        <button id="editor-close" type="button" class="icon" aria-label="Back">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+        </button>
+      </header>
+      <textarea id="editor-text" aria-label="Note"></textarea>
+      <ul id="reminders" class="reminders"></ul>
+      <form id="reminder-form" class="reminder-form">
+        <input id="reminder-at" type="datetime-local" required aria-label="Reminder time" />
+        <button type="submit" aria-label="Add reminder">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" />
+          </svg>
+          Remind
+        </button>
+      </form>
+    </section>
+
+    <button id="open-settings" type="button" class="icon" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+      </svg>
+    </button>
+
+    <section id="settings" class="panel" hidden>
+      <header>
+        <button id="settings-close" type="button" class="icon" aria-label="Back">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+        </button>
+      </header>
+      <div class="setting">
+        <span>Theme</span>
+        <div id="theme" class="segmented" role="group" aria-label="Theme">
+          <button type="button" data-value="system">System</button>
+          <button type="button" data-value="light">Light</button>
+          <button type="button" data-value="dark">Dark</button>
+        </div>
+      </div>
+
+      <div class="setting stacked">
+        <span>Nudges</span>
+        <div class="chips">
+          <ul id="nudge-times" class="chips-list"></ul>
+          <form id="nudge-form" class="inline-form">
+            <input id="nudge-at" type="time" required aria-label="Nudge time" />
+            <button type="submit">Add</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="setting">
+        <span>Transcription</span>
+        <div id="transcription" class="segmented" role="group" aria-label="Transcription">
+          <button type="button" data-value="on">On</button>
+          <button type="button" data-value="off">Off</button>
+        </div>
+      </div>
+
+      <div class="setting stacked">
+        <label for="model">Model</label>
+        <select id="model"></select>
+        <form id="custom-model" class="inline-form" hidden>
+          <input id="custom-model-input" type="text" placeholder="GGUF URL or file path" spellcheck="false" aria-label="GGUF URL or file path" />
+          <button id="browse-model" type="button">Browse</button>
+          <button type="submit">Use</button>
+        </form>
+        <small id="model-status" class="status"></small>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

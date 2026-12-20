@@ -1,0 +1,61 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "npm install",
+      "type": "shell",
+      "command": "npm install",
+      "problemMatcher": []
+    },
+    {
+      "label": "Desktop: tauri dev",
+      "detail": "Build and run the desktop app; Rust changes rebuild and restart it",
+      "type": "shell",
+      "command": "npm run tauri dev",
+      "dependsOn": "npm install",
+      "problemMatcher": ["$rustc"],
+      "group": "build"
+    },
+    {
+      "label": "Android: start emulator",
+      "detail": "Start an Android Virtual Device by name (see `emulator -list-avds`)",
+      "type": "shell",
+      "command": "emulator -avd ${input:avd}",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Android: tauri android dev",
+      "detail": "Build for the running emulator or a USB device and install it",
+      "type": "shell",
+      "command": "npm run tauri android dev",
+      "dependsOn": "npm install",
+      "problemMatcher": ["$rustc"],
+      "group": "build"
+    },
+    {
+      "label": "Android: build debug APK",
+      "type": "shell",
+      "command": "npm run tauri android build -- --debug --target aarch64 --apk",
+      "dependsOn": "npm install",
+      "problemMatcher": ["$rustc"],
+      "group": "build"
+    },
+    {
+      "label": "cargo build (desktop)",
+      "type": "cargo",
+      "command": "build",
+      "args": ["-p", "duly-noted"],
+      "problemMatcher": ["$rustc"],
+      "group": "build"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "avd",
+      "type": "promptString",
+      "description": "Android Virtual Device name (emulator -list-avds)",
+      "default": "Medium_Phone_API_36"
+    }
+  ]
+}
