@@ -31,7 +31,10 @@ crates/app-core/      local implementations (no Tauri dependency); re-exports th
   tests/              db, llm, transcription and manager tests
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
-ui/                   frontend: static HTML/CSS/JS, no build step
+ui/                   frontend: React + TypeScript, built by Vite (vite.config.ts)
+  src/lib/            typed wrappers for the Tauri commands, formatting, audio recorder
+  src/hooks/          settings, note list paging, panels, model status
+  src/components/     Compose, NoteList, Editor, settings/ (one file per setting)
 ```
 
 ## Services
@@ -163,7 +166,11 @@ npm run tauri dev                                    # desktop
 npm run tauri build                                  # desktop installer
 npm run tauri android dev                            # emulator or USB device
 npm run tauri android build -- --target aarch64 --apk  # Android
+npm run typecheck                                    # TypeScript only
 ```
+
+`tauri dev` starts the Vite dev server (port 1420) itself, and UI changes
+reload without a rebuild.
 
 Android emulator: create an x86_64 virtual device in Android Studio (Device
 Manager), install the Rust target (`rustup target add x86_64-linux-android`),
@@ -173,7 +180,8 @@ For a phone, enable USB debugging and plug it in instead.
 
 In VS Code, the Run and Debug view has `Desktop (tauri dev)` and
 `Android (tauri android dev)`, plus a native Rust debugger for the desktop app
-(`cppvsdbg` on Windows, CodeLLDB elsewhere). Tasks (Terminal > Run Task) start
+(`cppvsdbg` on Windows, CodeLLDB elsewhere), which starts the Vite dev server
+first. Tasks (Terminal > Run Task) start
 the emulator and build a debug APK.
 
 ## Tests

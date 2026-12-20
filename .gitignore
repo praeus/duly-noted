@@ -26,3 +26,4 @@ rustc-ice-*.txt
 # Tauri / Node
 node_modules/
 src-tauri/gen/schemas/
+ui/dist/

@@ -1,0 +1,157 @@
+// Typed wrappers for the Tauri commands in src-tauri/src/commands.rs.
+// Times are Unix milliseconds.
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+export type NoteId = number;
+export type ReminderId = number;
+
+export interface Note {
+  id: NoteId;
+  text: string;
+  created_at: number;
+  modified_at: number;
+  notified_at: number | null;
+  deleted: boolean;
+  done: boolean;
+}
+
+export interface Reminder {
+  id: ReminderId;
+  note_id: NoteId;
+  remind_at: number;
+  notified_at: number | null;
+  created_at: number;
+}
+
+interface Page<T> {
+  items: T[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+interface NoteHit {
+  note: Note;
+  rank: number;
+  snippet: string;
+}
+
+export type Theme = "system" | "light" | "dark";
+
+/** A local time of day, "HH:MM". */
+export type TimeOfDay = string;
+
+export interface LlmSettings {
+  enabled: boolean;
+  /** A preset id, or "custom" for `custom_model`. */
+  model: string;
+  custom_model: string | null;
+}
+
+export interface Settings {
+  appearance: { theme: Theme };
+  llm: LlmSettings;
+  transcription: { enabled: boolean };
+  nudge: { times: TimeOfDay[] };
+}
+
+/** A JSON Merge Patch of the settings. */
+export type SettingsPatch = {
+  [K in keyof Settings]?: Partial<Settings[K]>;
+};
+
+export interface ModelPreset {
+  id: string;
+  name: string;
+  size_mb: number;
+  note: string;
+}
+
+export type ModelStatus =
+  | { state: "pending" }
+  | { state: "downloading"; file: string; downloaded: number; total: number | null }
+  | { state: "loading" }
+  | { state: "ready" }
+  | { state: "failed"; error: string };
+
+export type StatusCommand = "llm_status" | "transcription_status";
+
+interface Transcript {
+  text: string;
+}
+
+/** What every command rejects with. */
+export interface CommandError {
+  kind: string;
+  message: string;
+}
+
+type StreamEvent =
+  | { event: "token"; data: string }
+  | { event: "done" }
+  | { event: "error"; data: CommandError };
+
+// ----- notes -----------------------------------------------------------------
+
+export const createNote = (text: string) => invoke<Note>("note_create", { text });
+export const getNote = (id: NoteId) => invoke<Note | null>("note_get", { id });
+export const updateNote = (id: NoteId, text: string) => invoke<Note>("note_update", { id, text });
+export const deleteNote = (id: NoteId) => invoke<Note>("note_delete", { id });
+export const setNoteDone = (id: NoteId, done: boolean) =>
+  invoke<Note>("note_set_done", { id, done });
+
+/** A page of notes: newest first, or best match first when searching. */
+export async function listNotes(
+  search: string,
+  offset: number,
+  limit: number,
+): Promise<{ notes: Note[]; total: number }> {
+  const query = { offset, limit };
+  if (!search) {
+    const page = await invoke<Page<Note>>("note_list", { query });
+    return { notes: page.items, total: page.total };
+  }
+  const page = await invoke<Page<NoteHit>>("note_search", { text: search, query });
+  return { notes: page.items.map((hit) => hit.note), total: page.total };
+}
+
+/** Stream a suggested note, calling `onText` with all the text so far. */
+export async function suggestNote(onText: (text: string) => void): Promise<string> {
+  let text = "";
+  await new Promise<void>((resolve, reject) => {
+    const onEvent = new Channel<StreamEvent>();
+    onEvent.onmessage = (m) => {
+      if (m.event === "token") {
+        text += m.data;
+        onText(text);
+      } else if (m.event === "done") resolve();
+      else reject(m.data);
+    };
+    invoke("note_suggest", { onEvent }).catch(reject);
+  });
+  return invoke<string>("note_suggest_clean", { text });
+}
+
+// ----- reminders ---------------------------------------------------------------
+
+export const listReminders = (noteId: NoteId) => invoke<Reminder[]>("reminder_list", { noteId });
+export const addReminder = (noteId: NoteId, remindAt: number) =>
+  invoke<Reminder>("reminder_add", { noteId, remindAt });
+export const deleteReminder = (id: ReminderId) => invoke<boolean>("reminder_delete", { id });
+
+// ----- settings and models -----------------------------------------------------
+
+export const getSettings = () => invoke<Settings>("settings_get");
+export const updateSettings = (patch: SettingsPatch) =>
+  invoke<Settings>("settings_update", { patch });
+export const listModels = () => invoke<ModelPreset[]>("llm_models");
+export const modelStatus = (command: StatusCommand) => invoke<ModelStatus>(command);
+
+/** Transcribe 16 kHz 16-bit little-endian mono PCM. */
+export async function transcribe(pcm: Uint8Array): Promise<string> {
+  const transcript = await invoke<Transcript>("transcribe_pcm16", pcm, {
+    headers: { "sample-rate": "16000" },
+  });
+  return transcript.text;
+}

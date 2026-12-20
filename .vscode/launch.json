@@ -23,7 +23,7 @@
       "cwd": "${workspaceFolder}",
       "environment": [{ "name": "RUST_LOG", "value": "info" }],
       "console": "integratedTerminal",
-      "preLaunchTask": "cargo build (desktop)"
+      "preLaunchTask": "Debug prep: Vite + cargo build"
     },
     {
       "name": "Desktop: debug Rust (CodeLLDB, macOS/Linux)",
@@ -34,7 +34,8 @@
         "filter": { "name": "duly-noted", "kind": "bin" }
       },
       "cwd": "${workspaceFolder}",
-      "env": { "RUST_LOG": "info" }
+      "env": { "RUST_LOG": "info" },
+      "preLaunchTask": "UI: Vite dev server"
     }
   ]
 }
