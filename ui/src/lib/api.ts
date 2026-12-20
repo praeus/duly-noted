@@ -22,6 +22,8 @@ export interface Reminder {
   remind_at: number;
   notified_at: number | null;
   created_at: number;
+  /** The words in the note it was found from; null if added by hand. */
+  phrase: string | null;
   /** null for a one-off reminder; a weekly one keeps `remind_at` at its next time. */
   repeat: Repeat | null;
 }
@@ -58,6 +60,8 @@ export interface Settings {
   llm: LlmSettings;
   transcription: { enabled: boolean };
   nudge: { times: TimeOfDay[] };
+  /** Reminders from dates and times written in notes. */
+  reminders: { from_text: boolean; default_time: TimeOfDay };
 }
 
 /** A JSON Merge Patch of the settings. */

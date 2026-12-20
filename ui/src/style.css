@@ -238,6 +238,12 @@ svg {
   color: var(--text);
 }
 
+.reminders li q {
+  margin-left: 8px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
 .reminders li.past time {
   color: var(--muted);
   text-decoration: line-through;

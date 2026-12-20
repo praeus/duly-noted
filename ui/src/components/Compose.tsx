@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { createNote, suggestNote, transcribe } from "../lib/api";
+import { createNote, listReminders, suggestNote, transcribe } from "../lib/api";
+import { remindersSet } from "../lib/format";
 import { Recorder } from "../lib/recorder";
 import { useModelTask } from "../hooks/useModelTask";
 import { useToast } from "./Toast";
@@ -36,9 +37,11 @@ export function Compose({
   const save = async () => {
     if (!draft.trim()) return textarea.current?.focus();
     try {
-      await createNote(draft);
+      const note = await createNote(draft);
       setDraft("");
       onCreated();
+      const found = remindersSet(await listReminders(note.id));
+      if (found) toast(found);
     } catch (err) {
       report(err);
     }

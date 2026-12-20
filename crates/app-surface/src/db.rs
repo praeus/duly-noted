@@ -36,11 +36,14 @@ pub struct Reminder {
     pub note_id: NoteId,
     /// When to notify.
     pub remind_at: i64,
-    /// When the notification went out; `None` while pending.
     /// When the notification last went out; `None` while a one-off reminder
     /// is pending (a repeating one stays pending after it fires).
     pub notified_at: Option<i64>,
     pub created_at: i64,
+    /// The words in the note's text it was found from, such as "tomorrow at
+    /// 3pm"; `None` for a reminder added by hand (or moved by hand since).
+    #[serde(default)]
+    pub phrase: Option<String>,
     /// `None` for a one-off reminder. A repeating one moves `remind_at` on to
     /// its next time when it fires, so `remind_at` is always the next time.
     #[serde(default)]
@@ -223,11 +226,20 @@ pub trait DBManager: Send + Sync {
         remind_at: i64,
         repeat: Option<Repeat>,
     ) -> Result<Reminder>;
+    /// Add a one-off reminder found in the note's text, recording the words
+    /// it came from. Fails with `NotFound` if the note is absent.
+    async fn add_reminder_from_text(
+        &self,
+        note_id: NoteId,
+        remind_at: i64,
+        phrase: &str,
+    ) -> Result<Reminder>;
     async fn get_reminder(&self, id: ReminderId) -> Result<Option<Reminder>>;
     /// A note's reminders, earliest first.
     async fn reminders_for(&self, note_id: NoteId) -> Result<Vec<Reminder>>;
-    /// Move a reminder (and set how it repeats), making it pending again.
-    /// Fails with `NotFound` if absent.
+    /// Move a reminder (and set how it repeats), making it pending again and
+    /// no longer tied to the note's text (`phrase` is cleared). Fails with
+    /// `NotFound` if absent.
     async fn update_reminder(
         &self,
         id: ReminderId,
