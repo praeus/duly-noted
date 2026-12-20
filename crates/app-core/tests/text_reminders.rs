@@ -109,7 +109,7 @@ async fn edits_add_and_remove_only_what_changed() {
     // A reminder moved by hand is the user's: edits leave it alone.
     let moved = db.reminders_for(note.id).await.unwrap()[0].clone();
     let moved = db
-        .update_reminder(moved.id, moved.remind_at + 3_600_000)
+        .update_reminder(moved.id, moved.remind_at + 3_600_000, None)
         .await
         .unwrap();
     assert_eq!(moved.phrase, None);

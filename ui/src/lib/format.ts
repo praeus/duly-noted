@@ -23,6 +23,14 @@ export function formatDateTime(ms: number): string {
   });
 }
 
+/** A weekly reminder's time, such as "Every Mon, 3:00 PM". */
+export function formatWeekly(ms: number): string {
+  const date = new Date(ms);
+  const day = date.toLocaleDateString(undefined, { weekday: "short" });
+  const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return `Every ${day}, ${time}`;
+}
+
 /** A toast for reminders just found in a note's text, or null for none. */
 export function remindersSet(added: { remind_at: number }[]): string | null {
   if (added.length === 0) return null;
@@ -37,20 +45,6 @@ export function formatTimeOfDay(time: string): string {
     hour: "numeric",
     minute: "2-digit",
   });
-}
-
-/** A `datetime-local` input value, in local time. */
-export function toLocalInput(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-/** The start of the next hour. */
-export function nextHour(): number {
-  const d = new Date();
-  d.setHours(d.getHours() + 1, 0, 0, 0);
-  return d.getTime();
 }
 
 export function formatSize(mb: number): string {

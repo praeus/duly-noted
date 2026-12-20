@@ -23,7 +23,7 @@ pub mod transcription;
 
 pub use db::{
     DBManager, DeletedFilter, DueReminder, Note, NoteHit, NoteId, NoteQuery, Page, Reminder,
-    ReminderId,
+    ReminderId, Repeat,
 };
 pub use error::{Error, Result};
 pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};

@@ -36,18 +36,46 @@ pub struct Reminder {
     pub note_id: NoteId,
     /// When to notify.
     pub remind_at: i64,
-    /// When the notification went out; `None` while pending.
+    /// When the notification last went out; `None` while a one-off reminder
+    /// is pending (a repeating one stays pending after it fires).
     pub notified_at: Option<i64>,
     pub created_at: i64,
     /// The words in the note's text it was found from, such as "tomorrow at
     /// 3pm"; `None` for a reminder added by hand (or moved by hand since).
     #[serde(default)]
     pub phrase: Option<String>,
+    /// `None` for a one-off reminder. A repeating one moves `remind_at` on to
+    /// its next time when it fires, so `remind_at` is always the next time.
+    #[serde(default)]
+    pub repeat: Option<Repeat>,
 }
 
 impl Reminder {
     pub fn is_pending(&self) -> bool {
-        self.notified_at.is_none()
+        self.notified_at.is_none() || self.repeat.is_some()
+    }
+}
+
+/// How a reminder repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Repeat {
+    /// Every week, on the weekday and at the local time of `remind_at`.
+    Weekly,
+}
+
+impl Repeat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Repeat::Weekly => "weekly",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "weekly" => Some(Repeat::Weekly),
+            _ => None,
+        }
     }
 }
 
@@ -190,10 +218,16 @@ pub trait DBManager: Send + Sync {
 
     // ----- reminders -----------------------------------------------------
 
-    /// Add a reminder to a note. Fails with `NotFound` if the note is absent.
-    async fn add_reminder(&self, note_id: NoteId, remind_at: i64) -> Result<Reminder>;
-    /// Add a reminder found in the note's text, recording the words it came
-    /// from. Fails with `NotFound` if the note is absent.
+    /// Add a reminder to a note, first due at `remind_at`. Fails with
+    /// `NotFound` if the note is absent.
+    async fn add_reminder(
+        &self,
+        note_id: NoteId,
+        remind_at: i64,
+        repeat: Option<Repeat>,
+    ) -> Result<Reminder>;
+    /// Add a one-off reminder found in the note's text, recording the words
+    /// it came from. Fails with `NotFound` if the note is absent.
     async fn add_reminder_from_text(
         &self,
         note_id: NoteId,
@@ -203,9 +237,15 @@ pub trait DBManager: Send + Sync {
     async fn get_reminder(&self, id: ReminderId) -> Result<Option<Reminder>>;
     /// A note's reminders, earliest first.
     async fn reminders_for(&self, note_id: NoteId) -> Result<Vec<Reminder>>;
-    /// Move a reminder, making it pending again and no longer tied to the
-    /// note's text (`phrase` is cleared). Fails with `NotFound` if absent.
-    async fn update_reminder(&self, id: ReminderId, remind_at: i64) -> Result<Reminder>;
+    /// Move a reminder (and set how it repeats), making it pending again and
+    /// no longer tied to the note's text (`phrase` is cleared). Fails with
+    /// `NotFound` if absent.
+    async fn update_reminder(
+        &self,
+        id: ReminderId,
+        remind_at: i64,
+        repeat: Option<Repeat>,
+    ) -> Result<Reminder>;
     async fn delete_reminder(&self, id: ReminderId) -> Result<bool>;
     /// Pending reminders due at or before `now` on notes that are neither
     /// deleted nor done, earliest first.
@@ -214,7 +254,8 @@ pub trait DBManager: Send + Sync {
     /// so a scheduler knows how long to sleep. It may be in the past.
     async fn next_reminder_at(&self) -> Result<Option<i64>>;
     /// Record that the reminder's notification went out at `at`. Also marks
-    /// its note as notified.
+    /// its note as notified. A repeating reminder moves on to its next time
+    /// after `at` and stays pending.
     async fn mark_reminder_notified(&self, id: ReminderId, at: i64) -> Result<Reminder>;
 
     // ----- settings ------------------------------------------------------

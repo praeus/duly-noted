@@ -117,7 +117,10 @@ mod model {
         let mut config = TranscriberConfig::new(dir.path());
         config.model = ModelFile::new(common::DEAD_URL, "missing.onnx");
         let t = LocalTranscriptionManager::start(config);
-        assert!(matches!(t.wait_ready().await, Err(Error::ModelUnavailable(_))));
+        assert!(matches!(
+            t.wait_ready().await,
+            Err(Error::ModelUnavailable(_))
+        ));
         assert!(matches!(t.status().await, ModelStatus::Failed { .. }));
         assert!(matches!(
             t.transcribe(AudioClip::new(vec![0.0; 1600], 16_000)).await,

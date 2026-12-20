@@ -9,9 +9,10 @@ import {
   type NoteId,
   type Reminder,
 } from "../lib/api";
-import { formatDateTime, nextHour, remindersSet, toLocalInput } from "../lib/format";
+import { formatDateTime, formatWeekly, remindersSet } from "../lib/format";
 import { BellIcon, CloseIcon } from "./Icons";
 import { Panel } from "./Panel";
+import { initialChoice, ReminderPicker, toReminder } from "./ReminderPicker";
 import { useToast } from "./Toast";
 
 /**
@@ -31,7 +32,7 @@ export function Editor({
   const [note, setNote] = useState<Note | null>(null);
   const [text, setText] = useState("");
   const [reminders, setReminders] = useState<Reminder[]>([]);
-  const [remindAt, setRemindAt] = useState(() => toLocalInput(nextHour()));
+  const [choice, setChoice] = useState(initialChoice);
 
   useEffect(() => {
     Promise.all([getNote(id), listReminders(id)])
@@ -71,11 +72,10 @@ export function Editor({
 
   const add = async (e: FormEvent) => {
     e.preventDefault();
-    const at = new Date(remindAt).getTime();
-    if (!Number.isFinite(at)) return;
+    const { at, repeat } = toReminder(choice);
     if (at <= Date.now()) return toast("Pick a time in the future");
     try {
-      await addReminder(id, at);
+      await addReminder(id, at, repeat);
       await refreshReminders();
     } catch (err) {
       report(err);
@@ -96,9 +96,14 @@ export function Editor({
       <textarea aria-label="Note" value={text} onChange={(e) => setText(e.target.value)} />
       <ul className="reminders">
         {reminders.map((r) => (
-          <li key={r.id} className={r.notified_at !== null || r.remind_at <= Date.now() ? "past" : undefined}>
+          <li
+            key={r.id}
+            className={!r.repeat && (r.notified_at !== null || r.remind_at <= Date.now()) ? "past" : undefined}
+          >
             <span>
-              <time dateTime={new Date(r.remind_at).toISOString()}>{formatDateTime(r.remind_at)}</time>
+              <time dateTime={new Date(r.remind_at).toISOString()}>
+                {r.repeat === "weekly" ? formatWeekly(r.remind_at) : formatDateTime(r.remind_at)}
+              </time>
               {r.phrase !== null && <q>{r.phrase}</q>}
             </span>
             <button type="button" className="icon" aria-label="Delete reminder" onClick={() => remove(r.id)}>
@@ -108,17 +113,11 @@ export function Editor({
         ))}
       </ul>
       <form className="reminder-form" onSubmit={add}>
-        <input
-          type="datetime-local"
-          required
-          aria-label="Reminder time"
-          value={remindAt}
-          onChange={(e) => setRemindAt(e.target.value)}
-        />
         <button type="submit" aria-label="Add reminder">
           <BellIcon />
           Remind
         </button>
+        <ReminderPicker value={choice} onChange={setChoice} />
       </form>
     </Panel>
   );

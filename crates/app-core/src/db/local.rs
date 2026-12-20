@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 
 use super::{
     DBManager, DeletedFilter, DueReminder, Note, NoteHit, NoteId, NoteQuery, Page, Reminder,
-    ReminderId, MAX_PAGE_SIZE,
+    ReminderId, Repeat, MAX_PAGE_SIZE,
 };
 use crate::{Error, Result, Settings};
 
@@ -77,7 +77,18 @@ ALTER TABLE note ADD COLUMN done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1
 -- added by hand.
 ALTER TABLE reminder ADD COLUMN phrase TEXT;
 "#,
+    r#"
+-- NULL for a one-off reminder, else how it repeats ('weekly'). A repeating
+-- reminder stays pending: firing moves remind_at on to its next time.
+ALTER TABLE reminder ADD COLUMN repeat TEXT CHECK (repeat IN ('weekly'));
+DROP INDEX reminder_pending_idx;
+CREATE INDEX reminder_pending_idx ON reminder(remind_at)
+    WHERE notified_at IS NULL OR repeat IS NOT NULL;
+"#,
 ];
+
+/// A reminder that has not fired, or that repeats.
+const PENDING: &str = "(r.notified_at IS NULL OR r.repeat IS NOT NULL)";
 
 const NOTE_COLUMNS: &str =
     "n.id, n.text, n.created_at, n.modified_at, n.notified_at, n.deleted, n.done";
@@ -85,9 +96,9 @@ const NOTE_COLUMNS: &str =
 const NOTE_FIELDS: &str = "id, text, created_at, modified_at, notified_at, deleted, done";
 const NOTE_COLUMN_COUNT: i32 = 7;
 const REMINDER_COLUMNS: &str =
-    "r.id, r.note_id, r.remind_at, r.notified_at, r.created_at, r.phrase";
-const REMINDER_FIELDS: &str = "id, note_id, remind_at, notified_at, created_at, phrase";
-const REMINDER_COLUMN_COUNT: i32 = 6;
+    "r.id, r.note_id, r.remind_at, r.notified_at, r.created_at, r.phrase, r.repeat";
+const REMINDER_FIELDS: &str = "id, note_id, remind_at, notified_at, created_at, phrase, repeat";
+const REMINDER_COLUMN_COUNT: i32 = 7;
 
 /// Local libSQL-backed [`DBManager`].
 ///
@@ -169,15 +180,22 @@ impl LocalDBManager {
         note_id: NoteId,
         remind_at: i64,
         phrase: Option<&str>,
+        repeat: Option<Repeat>,
     ) -> Result<Reminder> {
         let result = self
             .reminder_query(
                 &format!(
-                    "INSERT INTO reminder (note_id, remind_at, created_at, phrase)
-                     VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO reminder (note_id, remind_at, created_at, phrase, repeat)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
                      RETURNING {REMINDER_FIELDS}"
                 ),
-                params![note_id, remind_at, now_ms(), phrase],
+                params![
+                    note_id,
+                    remind_at,
+                    now_ms(),
+                    phrase,
+                    repeat.map(Repeat::as_str)
+                ],
             )
             .await;
         match result {
@@ -409,8 +427,13 @@ impl DBManager for LocalDBManager {
 
     // ----- reminders -----------------------------------------------------
 
-    async fn add_reminder(&self, note_id: NoteId, remind_at: i64) -> Result<Reminder> {
-        self.insert_reminder(note_id, remind_at, None).await
+    async fn add_reminder(
+        &self,
+        note_id: NoteId,
+        remind_at: i64,
+        repeat: Option<Repeat>,
+    ) -> Result<Reminder> {
+        self.insert_reminder(note_id, remind_at, None, repeat).await
     }
 
     async fn add_reminder_from_text(
@@ -419,7 +442,8 @@ impl DBManager for LocalDBManager {
         remind_at: i64,
         phrase: &str,
     ) -> Result<Reminder> {
-        self.insert_reminder(note_id, remind_at, Some(phrase)).await
+        self.insert_reminder(note_id, remind_at, Some(phrase), None)
+            .await
     }
 
     async fn get_reminder(&self, id: ReminderId) -> Result<Option<Reminder>> {
@@ -448,13 +472,19 @@ impl DBManager for LocalDBManager {
         Ok(reminders)
     }
 
-    async fn update_reminder(&self, id: ReminderId, remind_at: i64) -> Result<Reminder> {
+    async fn update_reminder(
+        &self,
+        id: ReminderId,
+        remind_at: i64,
+        repeat: Option<Repeat>,
+    ) -> Result<Reminder> {
         self.reminder_query(
             &format!(
-                "UPDATE reminder SET remind_at = ?2, notified_at = NULL, phrase = NULL WHERE id = ?1
+                "UPDATE reminder SET remind_at = ?2, notified_at = NULL, phrase = NULL, repeat = ?3
+                 WHERE id = ?1
                  RETURNING {REMINDER_FIELDS}"
             ),
-            [id, remind_at],
+            params![id, remind_at, repeat.map(Repeat::as_str)],
         )
         .await?
         .ok_or_else(|| reminder_not_found(id))
@@ -475,7 +505,7 @@ impl DBManager for LocalDBManager {
                 &format!(
                     "SELECT {REMINDER_COLUMNS}, {NOTE_COLUMNS}
                      FROM reminder r JOIN note n ON n.id = r.note_id
-                     WHERE r.notified_at IS NULL AND r.remind_at <= ?1
+                     WHERE {PENDING} AND r.remind_at <= ?1
                        AND n.deleted = 0 AND n.done = 0
                      ORDER BY r.remind_at, r.id"
                 ),
@@ -496,8 +526,10 @@ impl DBManager for LocalDBManager {
         let conn = self.conn.lock().await;
         let mut rows = conn
             .query(
-                "SELECT min(r.remind_at) FROM reminder r JOIN note n ON n.id = r.note_id
-                 WHERE r.notified_at IS NULL AND n.deleted = 0 AND n.done = 0",
+                &format!(
+                    "SELECT min(r.remind_at) FROM reminder r JOIN note n ON n.id = r.note_id
+                     WHERE {PENDING} AND n.deleted = 0 AND n.done = 0"
+                ),
                 (),
             )
             .await?;
@@ -513,12 +545,24 @@ impl DBManager for LocalDBManager {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
         let mut rows = tx
+            .query("SELECT remind_at, repeat FROM reminder WHERE id = ?1", [id])
+            .await?;
+        let (remind_at, repeat) = match rows.next().await? {
+            Some(row) => (row.get::<i64>(0)?, repeat_from(row.get(1)?)),
+            None => return Err(reminder_not_found(id)),
+        };
+        drop(rows);
+        let next = match repeat {
+            None => remind_at,
+            Some(Repeat::Weekly) => crate::repeat::next_weekly(remind_at, at),
+        };
+        let mut rows = tx
             .query(
                 &format!(
-                    "UPDATE reminder SET notified_at = ?2 WHERE id = ?1
+                    "UPDATE reminder SET notified_at = ?2, remind_at = ?3 WHERE id = ?1
                      RETURNING {REMINDER_FIELDS}"
                 ),
-                [id, at],
+                [id, at, next],
             )
             .await?;
         let reminder = match rows.next().await? {
@@ -699,7 +743,12 @@ fn reminder_from_row(row: &Row, at: i32) -> Result<Reminder> {
         notified_at: row.get(at + 3)?,
         created_at: row.get(at + 4)?,
         phrase: row.get(at + 5)?,
+        repeat: repeat_from(row.get(at + 6)?),
     })
+}
+
+fn repeat_from(stored: Option<String>) -> Option<Repeat> {
+    stored.as_deref().and_then(Repeat::parse)
 }
 
 fn now_ms() -> i64 {

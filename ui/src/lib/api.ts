@@ -24,7 +24,11 @@ export interface Reminder {
   created_at: number;
   /** The words in the note it was found from; null if added by hand. */
   phrase: string | null;
+  /** null for a one-off reminder; a weekly one keeps `remind_at` at its next time. */
+  repeat: Repeat | null;
 }
+
+export type Repeat = "weekly";
 
 interface Page<T> {
   items: T[];
@@ -140,8 +144,8 @@ export async function suggestNote(onText: (text: string) => void): Promise<strin
 // ----- reminders ---------------------------------------------------------------
 
 export const listReminders = (noteId: NoteId) => invoke<Reminder[]>("reminder_list", { noteId });
-export const addReminder = (noteId: NoteId, remindAt: number) =>
-  invoke<Reminder>("reminder_add", { noteId, remindAt });
+export const addReminder = (noteId: NoteId, remindAt: number, repeat: Repeat | null = null) =>
+  invoke<Reminder>("reminder_add", { noteId, remindAt, repeat });
 export const deleteReminder = (id: ReminderId) => invoke<boolean>("reminder_delete", { id });
 
 // ----- settings and models -----------------------------------------------------
