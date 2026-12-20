@@ -339,10 +339,53 @@ select {
 
 .inline-form.add-time {
   align-self: flex-start;
+  align-items: center;
 }
 
-.inline-form.add-time input {
-  width: auto;
+/* Hour, minute and AM/PM, each between an up and a down arrow. */
+.time-picker {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.time-part {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+button.time-step {
+  padding: 2px 6px;
+  border-radius: 999px;
+  touch-action: manipulation;
+}
+
+button.time-step svg {
+  width: 16px;
+  height: 16px;
+}
+
+.time-value {
+  min-width: 2.6ch;
+  padding: 4px 6px;
+  border-radius: 8px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 1.1em;
+  cursor: default;
+  user-select: none;
+  outline: none;
+}
+
+.time-value:focus-visible,
+.time-value:focus {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.time-sep {
+  font-size: 1.1em;
 }
 
 .status {

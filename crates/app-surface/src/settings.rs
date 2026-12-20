@@ -73,6 +73,9 @@ pub struct LlmSettings {
     pub sample_window: u32,
 }
 
+/// The highest `LlmSettings::temperature`; also its default.
+pub const MAX_TEMPERATURE: f32 = 2.0;
+
 impl Default for LlmSettings {
     fn default() -> Self {
         Self {
@@ -83,7 +86,7 @@ impl Default for LlmSettings {
                 write one new short note they would find useful: a follow-up, a next step, \
                 or a connection between notes. Reply with the note text only."
                 .into(),
-            temperature: 0.8,
+            temperature: MAX_TEMPERATURE,
             max_tokens: 160,
             sample_size: 8,
             sample_window: 50,
@@ -93,7 +96,7 @@ impl Default for LlmSettings {
 
 impl LlmSettings {
     fn validate(&self) -> Result<()> {
-        if !(0.0..=2.0).contains(&self.temperature) {
+        if !(0.0..=MAX_TEMPERATURE).contains(&self.temperature) {
             return invalid("llm.temperature must be between 0 and 2");
         }
         if !(1..=4096).contains(&self.max_tokens) {
