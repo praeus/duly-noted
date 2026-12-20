@@ -4,6 +4,10 @@
     <!-- Transcribe: the microphone, asked for when recording starts. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Reminders on time: granted on Android 12 and 13; on 14 and later the
+         user can allow it under Alarms & reminders, else they may come a few
+         minutes late. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />

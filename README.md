@@ -15,7 +15,7 @@ speech-to-text (sherpa-onnx + SenseVoice).
 - [x] Settings button and page: theme, nudge times, model (preset or custom GGUF URL/file)
 - [x] Settings page: transcription on/off, "No model" (both delete their model files)
 - [x] Reminders from dates and times written in a note ("tomorrow at 3pm")
-- [ ] Notifications on desktop and Android: reminders and nudges
+- [x] Notifications on desktop and Android: reminders and nudges
 
 ## Layout
 
@@ -29,8 +29,11 @@ crates/app-core/      local implementations (no Tauri dependency); re-exports th
   src/llm/            LocalLLMManager (llama.cpp)
   src/transcription/  LocalTranscriptionManager (sherpa-onnx)
   src/models.rs       model download
+  src/notifications.rs  which reminders and nudges go out, and when
   tests/              db, llm, transcription and manager tests
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
+  src/notify.rs       sends notifications (desktop: in-app timer; Android: OS schedule)
+  src/tray.rs         desktop tray icon
   gen/android/        generated Android project (`tauri android init`), plus
                       the watch listener service (WatchListenerService.kt)
   src/watch.rs        notes from the watch, called from Kotlin through JNI
@@ -148,6 +151,29 @@ model, so there is no streaming; sherpa-onnx's VAD could chunk live audio
 into clips if that is needed later.
 
 Models are stored under `<app data dir>/models`.
+
+## Notifications
+
+Reminders go out when due; nudges go out at each `nudge.times`, about a note
+not notified about for `quiet_hours`. Done and deleted notes are left out.
+The choosing is in `app_core::notifications`; `src-tauri/src/notify.rs` shows
+them.
+
+- **Desktop**: a background task wakes at the next reminder or nudge time.
+  Closing the window hides it to the tray, so notifications keep coming; the
+  tray menu's Quit ends the app. A second launch shows the running window.
+  Overdue reminders go out at start; nudge times missed while the app was not
+  running are skipped.
+- **Android**: the OS is handed the next 7 days of notifications (AlarmManager
+  through `tauri-plugin-notification`), so they fire with the app closed and
+  are restored after a reboot. Each nudge's note is picked when scheduled.
+  The app syncs at start, when it comes back to the foreground, after any
+  change to notes, reminders or settings, and every 15 minutes while running:
+  it records what went out since (`scheduled-notifications.json` in the data
+  dir), cancels the rest and schedules again. Android 13+ asks for the
+  notification permission at first start. Without the exact alarm permission
+  (Android 14+: Settings > Apps > Alarms & reminders) they may come a few
+  minutes late.
 
 ## Tauri commands
 
