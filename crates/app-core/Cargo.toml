@@ -15,6 +15,7 @@ transcription = ["dep:sherpa-onnx"]
 [dependencies]
 app-surface = { workspace = true, features = ["libsql"] }
 async-trait.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

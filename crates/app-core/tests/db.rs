@@ -324,7 +324,13 @@ async fn databases_from_older_versions_are_upgraded() {
                  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
                  created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
                  notified_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE reminder (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 note_id INTEGER NOT NULL REFERENCES note(id) ON DELETE CASCADE,
+                 remind_at INTEGER NOT NULL, notified_at INTEGER,
+                 created_at INTEGER NOT NULL);
              INSERT INTO note (text, created_at, modified_at) VALUES ('old note', 1, 1);
+             INSERT INTO reminder (note_id, remind_at, created_at) VALUES (1, 5, 1);
              PRAGMA user_version = 1;",
         )
         .await
@@ -334,6 +340,11 @@ async fn databases_from_older_versions_are_upgraded() {
     let note = db.get_note(1).await.unwrap().unwrap();
     assert_eq!(note.text, "old note");
     assert!(!note.done);
+    let reminders = db.reminders_for(1).await.unwrap();
+    assert_eq!(reminders.len(), 1);
+    assert_eq!(reminders[0].phrase, None);
+    let found = db.add_reminder_from_text(1, 9, "tomorrow").await.unwrap();
+    assert_eq!(found.phrase.as_deref(), Some("tomorrow"));
 }
 
 // ----- reminders -----------------------------------------------------------
