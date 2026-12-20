@@ -158,8 +158,20 @@ SDK + NDK with `ANDROID_HOME` and `NDK_HOME` set.
 npm install
 npm run tauri dev                                    # desktop
 npm run tauri build                                  # desktop installer
+npm run tauri android dev                            # emulator or USB device
 npm run tauri android build -- --target aarch64 --apk  # Android
 ```
+
+Android emulator: create an x86_64 virtual device in Android Studio (Device
+Manager), install the Rust target (`rustup target add x86_64-linux-android`),
+start it (`emulator -avd <name>`, names from `emulator -list-avds`), then run
+`npm run tauri android dev`, which builds for it, installs and starts the app.
+For a phone, enable USB debugging and plug it in instead.
+
+In VS Code, the Run and Debug view has `Desktop (tauri dev)` and
+`Android (tauri android dev)`, plus a native Rust debugger for the desktop app
+(`cppvsdbg` on Windows, CodeLLDB elsewhere). Tasks (Terminal > Run Task) start
+the emulator and build a debug APK.
 
 ## Tests
 
