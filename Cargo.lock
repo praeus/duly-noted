@@ -889,6 +889,7 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "futures",
+ "jni",
  "serde",
  "serde_json",
  "tauri",

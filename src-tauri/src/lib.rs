@@ -2,6 +2,9 @@
 //! commands (see `commands.rs`).
 
 mod commands;
+// Only the Android build calls into it (from the watch listener service).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod watch;
 
 use std::sync::Arc;
 
@@ -23,6 +26,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
+            #[cfg(desktop)]
+            move_old_data_dir(&data_dir);
             tracing::info!("data directory: {}", data_dir.display());
             let config = ManagerConfig::new(data_dir);
             // Opens the database; the models download and load in the background.
@@ -61,4 +66,20 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// The app id was `com.praeus.dulynoted` before it became
+/// `org.praeus.dulynoted` (to match the watch app), and the desktop data
+/// directory is named after it: move the old one over on first start.
+#[cfg(desktop)]
+fn move_old_data_dir(data_dir: &std::path::Path) {
+    let Some(old) = data_dir.parent().map(|p| p.join("com.praeus.dulynoted")) else {
+        return;
+    };
+    if old.is_dir() && !data_dir.exists() {
+        match std::fs::rename(&old, data_dir) {
+            Ok(()) => tracing::info!("moved {} to {}", old.display(), data_dir.display()),
+            Err(e) => tracing::warn!("could not move {}: {e}", old.display()),
+        }
+    }
 }

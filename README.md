@@ -31,7 +31,10 @@ crates/app-core/      local implementations (no Tauri dependency); re-exports th
   src/models.rs       model download
   tests/              db, llm, transcription and manager tests
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
-  gen/android/        generated Android project (`tauri android init`)
+  gen/android/        generated Android project (`tauri android init`), plus
+                      the watch listener service (WatchListenerService.kt)
+  src/watch.rs        notes from the watch, called from Kotlin through JNI
+wear/                 Wear OS watch app (Kotlin, Compose; its own Gradle build)
 ui/                   frontend: React + TypeScript, built by Vite (vite.config.ts)
   src/lib/            typed wrappers for the Tauri commands, formatting, audio recorder
   src/hooks/          settings, note list paging, panels, model status
@@ -165,6 +168,45 @@ const page = await invoke("note_list", { query: { offset: 0, limit: 20 } });
 const hits = await invoke("note_search", { text: "dent" });
 await invoke("settings_update", { patch: { nudge: { times: ["09:00", "18:00"] } } });
 ```
+
+## Watch app
+
+`wear/` is a Wear OS app (Galaxy Watch 4 and later, Wear OS 3+) for taking a
+note by voice: its screen and its tile have one button, New note, which opens
+the watch's speech input (or its keyboard, if it has no speech recognizer).
+
+The note reaches the phone over the Wearable Data Layer (Google Play
+services; on a Samsung phone the Galaxy Wearable app provides the link):
+
+1. The watch writes it as a data item at `/outbox/<uuid>` holding
+   `{"op": "create", "text": ..., "created_at": <Unix ms>}`. The Data Layer
+   keeps it on the watch until the phone is in reach.
+2. On the phone, `WatchListenerService` receives it, even when the app is
+   closed, and passes it through `WatchBridge.importItem` (JNI) to
+   `src-tauri/src/watch.rs`, which stores it with `DBManager::import_note`.
+   The uuid makes a note delivered twice count once.
+3. The service then deletes the item, which removes it from the watch.
+   Items it could not store stay, and are retried when the app next starts.
+
+Both apps declare a capability (`dulynoted_phone`, `dulynoted_watch` in
+`res/values/wear.xml`) so each can tell whether the other is installed.
+
+The Data Layer only links apps with the same application id and signing key:
+both are `org.praeus.dulynoted`, and debug builds on one machine share
+`~/.android/debug.keystore`. Release builds must be signed with one key.
+
+Build and install it with Android Studio (open `wear/`) or:
+
+```
+cd wear
+./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
+./gradlew installDebug           # to a watch paired over Wi-Fi debugging
+```
+
+To debug on a Galaxy Watch: Settings > About watch > Software information,
+tap Software version until developer mode is on; then Developer options >
+ADB debugging and Wireless debugging, and `adb pair` / `adb connect` with the
+address it shows.
 
 ## Building
 
