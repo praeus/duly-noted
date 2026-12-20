@@ -85,6 +85,7 @@ mod tests {
             modified_at: 0,
             notified_at: None,
             deleted: false,
+            done: false,
         }
     }
 

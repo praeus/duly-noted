@@ -54,8 +54,12 @@ pub enum Theme {
 #[serde(default)]
 pub struct LlmSettings {
     pub enabled: bool,
-    /// URL of a GGUF model to use instead of the built-in default.
-    pub model_url: Option<String>,
+    /// The id of one of [`MODEL_PRESETS`], or [`LlmSettings::CUSTOM`] for
+    /// `custom_model`.
+    pub model: String,
+    /// With `model` set to `custom`: a GGUF file to use, as an http(s) URL
+    /// (downloaded once) or an absolute path on this device.
+    pub custom_model: Option<String>,
     /// System prompt for Suggest.
     pub suggest_prompt: String,
     /// 0 is deterministic; higher is more varied. 0 to 2.
@@ -73,7 +77,8 @@ impl Default for LlmSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            model_url: None,
+            model: DEFAULT_MODEL.into(),
+            custom_model: None,
             suggest_prompt: "You help the user keep notes. Given some of their recent notes, \
                 write one new short note they would find useful: a follow-up, a next step, \
                 or a connection between notes. Reply with the note text only."
@@ -100,14 +105,131 @@ impl LlmSettings {
         if !(self.sample_size..=1000).contains(&self.sample_window) {
             return invalid("llm.sample_window must be between sample_size and 1000");
         }
-        if let Some(url) = &self.model_url {
-            if !(url.starts_with("https://") || url.starts_with("http://")) {
-                return invalid("llm.model_url must be an http(s) URL");
-            }
+        self.model_source().map(|_| ())
+    }
+
+    /// Where the chosen model comes from. Fails with `InvalidArgument` if the
+    /// choice is not valid.
+    pub fn model_source(&self) -> Result<ModelSource> {
+        if self.model != Self::CUSTOM {
+            let preset = MODEL_PRESETS
+                .iter()
+                .find(|p| p.id == self.model)
+                .ok_or_else(|| {
+                    Error::InvalidArgument(format!("llm.model: no model `{}`", self.model))
+                })?;
+            return Ok(ModelSource::Download {
+                url: preset.url.into(),
+                file_name: preset.file_name.into(),
+            });
         }
-        Ok(())
+        let custom = self.custom_model.as_deref().map(str::trim).unwrap_or("");
+        if custom.is_empty() {
+            return invalid("llm.custom_model: give a GGUF URL or file");
+        }
+        if custom.starts_with("https://") || custom.starts_with("http://") {
+            let path = custom.split(['?', '#']).next().unwrap_or(custom);
+            let file_name = path.rsplit('/').next().unwrap_or("");
+            if !is_gguf(file_name) || file_name.contains(['\\', ':']) {
+                return invalid("llm.custom_model: the URL must end in a .gguf file name");
+            }
+            return Ok(ModelSource::Download {
+                url: custom.into(),
+                file_name: file_name.into(),
+            });
+        }
+        let is_absolute = custom.starts_with('/')
+            || custom.starts_with("\\\\")
+            || custom.as_bytes().get(1..3) == Some(b":\\")
+            || custom.as_bytes().get(1..3) == Some(b":/");
+        if !is_absolute || !is_gguf(custom) {
+            return invalid(
+                "llm.custom_model: give an http(s) URL or an absolute path to a .gguf file",
+            );
+        }
+        Ok(ModelSource::File {
+            path: custom.into(),
+        })
     }
 }
+
+impl LlmSettings {
+    /// The `model` value for [`LlmSettings::custom_model`].
+    pub const CUSTOM: &'static str = "custom";
+}
+
+fn is_gguf(name: &str) -> bool {
+    name.len() > 5 && name.to_ascii_lowercase().ends_with(".gguf")
+}
+
+/// Where a model comes from, as [`LlmSettings::model_source`] resolves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelSource {
+    /// Downloaded once into the models directory as `file_name`.
+    Download { url: String, file_name: String },
+    /// A file already on this device.
+    File { path: String },
+}
+
+/// A model offered in the settings, by `id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ModelPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Download size in MB.
+    pub size_mb: u32,
+    /// Who it suits, in a few words.
+    pub note: &'static str,
+    pub url: &'static str,
+    pub file_name: &'static str,
+}
+
+pub const DEFAULT_MODEL: &str = "qwen2.5-0.5b";
+
+/// Small instruction-tuned models (GGUF, Q4_K_M) that run on device with
+/// llama.cpp, smallest first.
+pub const MODEL_PRESETS: &[ModelPreset] = &[
+    ModelPreset {
+        id: "qwen2.5-0.5b",
+        name: "Qwen2.5 0.5B",
+        size_mb: 490,
+        note: "Fastest; any phone",
+        url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        file_name: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    },
+    ModelPreset {
+        id: "gemma-3-1b",
+        name: "Gemma 3 1B",
+        size_mb: 806,
+        note: "Best for phones",
+        url: "https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf",
+        file_name: "google_gemma-3-1b-it-Q4_K_M.gguf",
+    },
+    ModelPreset {
+        id: "llama-3.2-1b",
+        name: "Llama 3.2 1B",
+        size_mb: 808,
+        note: "Phones",
+        url: "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        file_name: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+    },
+    ModelPreset {
+        id: "llama-3.2-3b",
+        name: "Llama 3.2 3B",
+        size_mb: 2020,
+        note: "Recent phones and laptops",
+        url: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        file_name: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+    },
+    ModelPreset {
+        id: "qwen3-4b-2507",
+        name: "Qwen3 4B Instruct",
+        size_mb: 2500,
+        note: "Best for laptops and desktops",
+        url: "https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+        file_name: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    },
+];
 
 /// Speech to text behind Transcribe.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

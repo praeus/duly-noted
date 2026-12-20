@@ -19,6 +19,8 @@ app-core = { workspace = true, features = ["llm", "transcription"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }
+# Picking a GGUF file for a custom model.
+tauri-plugin-dialog = "2"
 tokio.workspace = true
 futures.workspace = true
 tracing.workspace = true

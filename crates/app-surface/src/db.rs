@@ -24,6 +24,9 @@ pub struct Note {
     /// Soft-deleted: in the trash, hidden from listings and notifications
     /// unless asked for. [`DBManager::restore_note`] brings it back.
     pub deleted: bool,
+    /// Done: still listed, but its reminders no longer fire and it is never
+    /// used for a nudge.
+    pub done: bool,
 }
 
 /// A time to notify about a note. A note can have any number.
@@ -156,6 +159,9 @@ pub trait DBManager: Send + Sync {
     async fn delete_note(&self, id: NoteId) -> Result<Note>;
     /// Clear the deleted flag. Fails with `NotFound` if absent.
     async fn restore_note(&self, id: NoteId) -> Result<Note>;
+    /// Mark a note done or not done. Does not change `modified_at`. Fails
+    /// with `NotFound` if absent.
+    async fn set_note_done(&self, id: NoteId, done: bool) -> Result<Note>;
     /// Remove a note and its reminders for good. `false` if it was absent.
     async fn purge_note(&self, id: NoteId) -> Result<bool>;
     /// Empty the trash: purge every deleted note. Returns how many.
@@ -172,8 +178,9 @@ pub trait DBManager: Send + Sync {
     /// modified ones that are not deleted, newest first. For prompting the
     /// LLM with a sample of recent notes.
     async fn sample_notes(&self, count: u32, window: u32) -> Result<Vec<Note>>;
-    /// A note to nudge the user with: picked at random from those not deleted
-    /// and not notified about since `quiet_since` (never notified counts).
+    /// A note to nudge the user with: picked at random from those not deleted,
+    /// not done, and not notified about since `quiet_since` (never notified
+    /// counts).
     /// `None` if every note was notified about recently.
     async fn nudge_candidate(&self, quiet_since: i64) -> Result<Option<Note>>;
 
@@ -188,10 +195,10 @@ pub trait DBManager: Send + Sync {
     /// absent.
     async fn update_reminder(&self, id: ReminderId, remind_at: i64) -> Result<Reminder>;
     async fn delete_reminder(&self, id: ReminderId) -> Result<bool>;
-    /// Pending reminders due at or before `now` on notes that are not
-    /// deleted, earliest first.
+    /// Pending reminders due at or before `now` on notes that are neither
+    /// deleted nor done, earliest first.
     async fn due_reminders(&self, now: i64) -> Result<Vec<DueReminder>>;
-    /// When the next pending reminder (on a note that is not deleted) is due,
+    /// When the next pending reminder (on a note neither deleted nor done) is due,
     /// so a scheduler knows how long to sleep. It may be in the past.
     async fn next_reminder_at(&self) -> Result<Option<i64>>;
     /// Record that the reminder's notification went out at `at`. Also marks

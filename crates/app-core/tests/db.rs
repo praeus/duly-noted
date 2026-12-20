@@ -275,6 +275,67 @@ async fn nudge_picks_a_quiet_note() {
     assert_eq!(db.nudge_candidate(5_000).await.unwrap(), None);
 }
 
+#[tokio::test]
+async fn done_notes_stay_listed_but_stop_notifying() {
+    let (db, ids) = db_with_notes(&["dentist", "garden"]).await;
+    db.add_reminder(ids[0], 1_000).await.unwrap();
+    db.add_reminder(ids[1], 2_000).await.unwrap();
+
+    let before = db.get_note(ids[0]).await.unwrap().unwrap();
+    let done = db.set_note_done(ids[0], true).await.unwrap();
+    assert!(done.done);
+    assert_eq!(done.modified_at, before.modified_at);
+    assert_eq!(db.list_notes(&NoteQuery::new()).await.unwrap().total, 2);
+    assert_eq!(
+        db.search_notes("dentist", &NoteQuery::new())
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+
+    // No reminders or nudges from a done note.
+    assert_eq!(db.next_reminder_at().await.unwrap(), Some(2_000));
+    let due = db.due_reminders(5_000).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].note.id, ids[1]);
+    for _ in 0..20 {
+        assert_eq!(db.nudge_candidate(0).await.unwrap().unwrap().id, ids[1]);
+    }
+
+    assert!(!db.set_note_done(ids[0], false).await.unwrap().done);
+    assert_eq!(db.next_reminder_at().await.unwrap(), Some(1_000));
+    assert!(matches!(
+        db.set_note_done(999, true).await,
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn databases_from_older_versions_are_upgraded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    {
+        // The first schema version, as an earlier release created it.
+        let db = libsql::Builder::new_local(&path).build().await.unwrap();
+        let conn = db.connect().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE note (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
+                 created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
+                 notified_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO note (text, created_at, modified_at) VALUES ('old note', 1, 1);
+             PRAGMA user_version = 1;",
+        )
+        .await
+        .unwrap();
+    }
+    let db = LocalDBManager::open(&path).await.unwrap();
+    let note = db.get_note(1).await.unwrap().unwrap();
+    assert_eq!(note.text, "old note");
+    assert!(!note.done);
+}
+
 // ----- reminders -----------------------------------------------------------
 
 #[tokio::test]
@@ -367,7 +428,7 @@ async fn settings_default_until_changed() {
 
     let settings = db
         .update_settings(json!({
-            "llm": {"temperature": 0.2, "model_url": "https://example.com/m.gguf"},
+            "llm": {"temperature": 0.2, "model": "custom", "custom_model": "https://example.com/m.gguf"},
             "nudge": {"times": ["18:30", "08:05", "18:30"]}
         }))
         .await
@@ -390,10 +451,11 @@ async fn settings_default_until_changed() {
 
     // A patch merges into what is stored; null goes back to the default.
     let settings = db
-        .update_settings(json!({"llm": {"model_url": null}, "transcription": {"language": "en"}}))
+        .update_settings(json!({"llm": {"model": null, "custom_model": null}, "transcription": {"language": "en"}}))
         .await
         .unwrap();
-    assert_eq!(settings.llm.model_url, None);
+    assert_eq!(settings.llm.model, app_core::DEFAULT_MODEL);
+    assert_eq!(settings.llm.custom_model, None);
     assert_eq!(settings.llm.temperature, 0.2);
     assert_eq!(settings.transcription.language, "en");
 
@@ -417,7 +479,11 @@ async fn invalid_settings_change_nothing() {
         json!({"llm": {"temperature": 5}}),
         json!({"llm": {"temperature": "hot"}}),
         json!({"llm": {"sample_size": 20, "sample_window": 10}}),
-        json!({"llm": {"model_url": "file:///etc/passwd"}}),
+        json!({"llm": {"model": "gpt-9"}}),
+        json!({"llm": {"model": "custom"}}),
+        json!({"llm": {"model": "custom", "custom_model": "file:///etc/passwd"}}),
+        json!({"llm": {"model": "custom", "custom_model": "https://example.com/model"}}),
+        json!({"llm": {"model": "custom", "custom_model": "models/m.gguf"}}),
         json!({"transcription": {"language": "xx"}}),
         json!({"nudge": {"times": ["25:00"]}}),
         json!({"nudge": {"times": ["9"]}}),
@@ -428,6 +494,58 @@ async fn invalid_settings_change_nothing() {
         assert!(matches!(err, Error::InvalidArgument(_)), "{patch}: {err:?}");
     }
     assert_eq!(db.get_settings().await.unwrap().llm.temperature, 1.0);
+}
+
+#[test]
+fn model_sources() {
+    use app_core::{LlmSettings, ModelSource, MODEL_PRESETS};
+    let source = |model: &str, custom: Option<&str>| {
+        LlmSettings {
+            model: model.into(),
+            custom_model: custom.map(Into::into),
+            ..LlmSettings::default()
+        }
+        .model_source()
+    };
+    for preset in MODEL_PRESETS {
+        assert_eq!(
+            source(preset.id, None).unwrap(),
+            ModelSource::Download {
+                url: preset.url.into(),
+                file_name: preset.file_name.into()
+            }
+        );
+        assert!(preset.url.ends_with(preset.file_name));
+    }
+    assert!(MODEL_PRESETS
+        .iter()
+        .any(|p| p.id == app_core::DEFAULT_MODEL));
+    assert_eq!(
+        source(
+            "custom",
+            Some("https://x.org/a/b/Tiny-Q4.gguf?download=true")
+        )
+        .unwrap(),
+        ModelSource::Download {
+            url: "https://x.org/a/b/Tiny-Q4.gguf?download=true".into(),
+            file_name: "Tiny-Q4.gguf".into()
+        }
+    );
+    for path in ["/home/me/m.GGUF", "C:\\models\\m.gguf", "D:/m.gguf"] {
+        assert_eq!(
+            source("custom", Some(path)).unwrap(),
+            ModelSource::File { path: path.into() }
+        );
+    }
+    for bad in [
+        "",
+        "m.gguf",
+        "/home/me/m.bin",
+        "ftp://x/m.gguf",
+        "https://x.org/",
+    ] {
+        assert!(source("custom", Some(bad)).is_err(), "{bad}");
+    }
 }
 
 #[test]

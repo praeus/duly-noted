@@ -27,7 +27,7 @@ use crate::{Error, ModelFile, ModelStatus, Result};
 const SERVICE: &str = "llm";
 const BATCH: usize = 512;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LlmConfig {
     /// Where model files are kept (and downloaded to).
     pub model_dir: PathBuf,

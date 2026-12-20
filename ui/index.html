@@ -66,6 +66,28 @@
           <button type="button" data-value="dark">Dark</button>
         </div>
       </div>
+
+      <div class="setting stacked">
+        <span>Nudges</span>
+        <div class="chips">
+          <ul id="nudge-times" class="chips-list"></ul>
+          <form id="nudge-form" class="inline-form">
+            <input id="nudge-at" type="time" required aria-label="Nudge time" />
+            <button type="submit">Add</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="setting stacked">
+        <label for="model">Model</label>
+        <select id="model"></select>
+        <form id="custom-model" class="inline-form" hidden>
+          <input id="custom-model-input" type="text" placeholder="GGUF URL or file path" spellcheck="false" aria-label="GGUF URL or file path" />
+          <button id="browse-model" type="button">Browse</button>
+          <button type="submit">Use</button>
+        </form>
+        <small id="model-status" class="status"></small>
+      </div>
     </section>
 
     <div id="toast" class="toast" role="status" hidden></div>

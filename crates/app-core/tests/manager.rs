@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use app_core::{
     db::LocalDBManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
-    Error, GenerateOptions, LocalManager, Manager, ManagerConfig, ModelStatus, NoteQuery,
+    DBManager, Error, GenerateOptions, LocalManager, Manager, ManagerConfig, ModelStatus,
+    NoteQuery,
 };
 use serde_json::json;
 
@@ -88,6 +89,49 @@ async fn disabled_models_fail_fast() {
 }
 
 #[tokio::test]
+async fn services_follow_the_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    // Start with the LLM turned off in the stored settings, so no model
+    // downloads.
+    LocalDBManager::open(dir.path().join("app.db"))
+        .await
+        .unwrap()
+        .update_settings(json!({"llm": {"enabled": false}}))
+        .await
+        .unwrap();
+    let mut config = ManagerConfig::new(dir.path());
+    #[cfg(feature = "transcription")]
+    {
+        config.transcription = None;
+    }
+    let manager = LocalManager::start(config).await.unwrap();
+    assert!(matches!(
+        manager.llm().wait_ready().await,
+        Err(Error::ModelUnavailable(_))
+    ));
+
+    #[cfg(feature = "llm")]
+    {
+        assert!(
+            matches!(manager.llm().status().await, ModelStatus::Failed { error } if error.contains("off"))
+        );
+        // Turned on with a custom file that does not exist: it fails to load,
+        // naming the file.
+        let missing = dir.path().join("missing.gguf");
+        manager
+            .db()
+            .update_settings(json!({"llm": {
+                "enabled": true, "model": "custom", "custom_model": missing.to_str().unwrap()
+            }}))
+            .await
+            .unwrap();
+        manager.apply_settings().await.unwrap();
+        let err = manager.llm().wait_ready().await.unwrap_err();
+        assert!(err.to_string().contains("missing.gguf"), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn parts_can_be_swapped() {
     // Any implementation of the traits plugs in, e.g. a future remote client.
     let manager = LocalManager::from_parts(
@@ -96,6 +140,7 @@ async fn parts_can_be_swapped() {
         Arc::new(UnavailableTranscriber("remote ASR offline".into())),
     );
     assert_eq!(manager.db().get_note(1).await.unwrap(), None);
+    manager.apply_settings().await.unwrap(); // fixed parts: no effect
     match manager.llm().wait_ready().await {
         Err(Error::ModelUnavailable(msg)) => assert_eq!(msg, "remote LLM offline"),
         other => panic!("{other:?}"),

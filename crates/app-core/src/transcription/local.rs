@@ -19,7 +19,7 @@ const SERVICE: &str = "transcription";
 const SENSE_VOICE_REPO: &str =
     "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TranscriberConfig {
     /// Where model files are kept (and downloaded to).
     pub model_dir: PathBuf,

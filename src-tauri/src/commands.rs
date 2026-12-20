@@ -4,8 +4,8 @@
 //! { noteId, remindAt })`); errors are `{ kind, message }` objects.
 
 use app_core::{
-    suggest, AudioClip, Error, GenerateOptions, ModelStatus, Note, NoteHit, NoteId, NoteQuery, Page,
-    Reminder, ReminderId, Settings, TokenStream, Transcript,
+    suggest, AudioClip, Error, GenerateOptions, ModelPreset, ModelStatus, Note, NoteHit, NoteId,
+    NoteQuery, Page, Reminder, ReminderId, Settings, TokenStream, Transcript, MODEL_PRESETS,
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -43,6 +43,12 @@ pub async fn note_delete(state: State<'_, AppState>, id: NoteId) -> Result<Note>
 #[tauri::command]
 pub async fn note_restore(state: State<'_, AppState>, id: NoteId) -> Result<Note> {
     state.0.db().restore_note(id).await
+}
+
+/// Mark done (still listed, but no more reminders or nudges) or not done.
+#[tauri::command]
+pub async fn note_set_done(state: State<'_, AppState>, id: NoteId, done: bool) -> Result<Note> {
+    state.0.db().set_note_done(id, done).await
 }
 
 /// Delete for good, with its reminders.
@@ -113,15 +119,26 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<Settings> {
     state.0.db().get_settings().await
 }
 
-/// Merge `patch` into the settings (JSON Merge Patch) and return the result.
+/// Merge `patch` into the settings (JSON Merge Patch), restart any service
+/// whose settings changed (the model, ...), and return the settings.
 #[tauri::command]
 pub async fn settings_update(state: State<'_, AppState>, patch: Value) -> Result<Settings> {
-    state.0.db().update_settings(patch).await
+    let settings = state.0.db().update_settings(patch).await?;
+    state.0.apply_settings().await?;
+    Ok(settings)
 }
 
 #[tauri::command]
 pub async fn settings_reset(state: State<'_, AppState>) -> Result<Settings> {
-    state.0.db().reset_settings().await
+    let settings = state.0.db().reset_settings().await?;
+    state.0.apply_settings().await?;
+    Ok(settings)
+}
+
+/// The models offered for `llm.model`, smallest first.
+#[tauri::command]
+pub fn llm_models() -> &'static [ModelPreset] {
+    MODEL_PRESETS
 }
 
 // ----- llm ---------------------------------------------------------------

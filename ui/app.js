@@ -249,6 +249,26 @@ function noteItem(note) {
   time.textContent = formatDate(note.modified_at);
   body.append(text, time);
 
+  const done = document.createElement("button");
+  done.type = "button";
+  done.className = "icon done";
+  done.setAttribute("aria-label", "Done");
+  done.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  const showDone = () => {
+    li.classList.toggle("is-done", !!note.done);
+    done.setAttribute("aria-pressed", String(!!note.done));
+  };
+  showDone();
+  done.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    try {
+      note = await invoke("note_set_done", { id: note.id, done: !note.done });
+      showDone();
+    } catch (err) {
+      report(err);
+    }
+  });
+
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "icon";
@@ -267,7 +287,7 @@ function noteItem(note) {
     }
   });
 
-  li.append(body, remove);
+  li.append(body, done, remove);
   li.addEventListener("click", () => openEditor(note.id));
   return li;
 }
@@ -427,7 +447,10 @@ function applyTheme(theme) {
   for (const b of $("theme").children) b.setAttribute("aria-pressed", b.dataset.value === theme);
 }
 
-$("open-settings").addEventListener("click", () => showPanel($("settings")));
+$("open-settings").addEventListener("click", () => {
+  showPanel($("settings"));
+  pollModelStatus();
+});
 
 $("theme").addEventListener("click", async (e) => {
   const theme = e.target.closest("button")?.dataset.value;
@@ -442,10 +465,145 @@ $("theme").addEventListener("click", async (e) => {
   }
 });
 
+// Nudge times.
+let nudgeTimes = [];
+
+function renderNudgeTimes() {
+  $("nudge-times").replaceChildren(
+    ...nudgeTimes.map((time) => {
+      const li = document.createElement("li");
+      li.append(time);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon";
+      remove.setAttribute("aria-label", `Remove ${time}`);
+      remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      remove.addEventListener("click", () => saveNudgeTimes(nudgeTimes.filter((t) => t !== time)));
+      li.append(remove);
+      return li;
+    }),
+  );
+}
+
+async function saveNudgeTimes(times) {
+  try {
+    const settings = await invoke("settings_update", { patch: { nudge: { times } } });
+    nudgeTimes = settings.nudge.times;
+    renderNudgeTimes();
+  } catch (err) {
+    report(err);
+  }
+}
+
+$("nudge-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const time = $("nudge-at").value; // "HH:MM"
+  if (time) saveNudgeTimes([...nudgeTimes, time]);
+});
+
+// Model.
+const isAndroid = /Android/i.test(navigator.userAgent);
+let llm = null; // the llm settings, as stored
+
+async function fillModels() {
+  const presets = await invoke("llm_models");
+  const option = (value, text) => Object.assign(document.createElement("option"), { value, text });
+  $("model").replaceChildren(
+    ...presets.map((p) => option(p.id, `${p.name} · ${formatSize(p.size_mb)} · ${p.note}`)),
+    option("custom", "Custom GGUF…"),
+  );
+}
+
+function formatSize(mb) {
+  return mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${mb} MB`;
+}
+
+function showModel() {
+  $("model").value = llm.model;
+  $("custom-model").hidden = llm.model !== "custom";
+  $("custom-model-input").value = llm.custom_model ?? "";
+}
+
+async function saveModel(patch) {
+  try {
+    const settings = await invoke("settings_update", { patch: { llm: patch } });
+    llm = settings.llm;
+    pollModelStatus();
+  } catch (err) {
+    report(err);
+  }
+  showModel();
+}
+
+$("model").addEventListener("change", (e) => {
+  if (e.target.value === "custom") {
+    // Wait for a URL or file before switching.
+    $("custom-model").hidden = false;
+    $("custom-model-input").focus();
+  } else {
+    saveModel({ model: e.target.value });
+  }
+});
+
+$("custom-model").addEventListener("submit", (e) => {
+  e.preventDefault();
+  saveModel({ model: "custom", custom_model: $("custom-model-input").value.trim() });
+});
+
+// Android's file picker gives content URIs, not paths: there, use a URL.
+$("browse-model").hidden = isAndroid;
+$("browse-model").addEventListener("click", async () => {
+  try {
+    const path = await invoke("plugin:dialog|open", {
+      options: { multiple: false, directory: false, filters: [{ name: "GGUF", extensions: ["gguf"] }] },
+    });
+    if (path) {
+      $("custom-model-input").value = path;
+      saveModel({ model: "custom", custom_model: path });
+    }
+  } catch (err) {
+    report(err);
+  }
+});
+
+let statusTimer;
+async function pollModelStatus() {
+  clearTimeout(statusTimer);
+  if ($("settings").hidden) return;
+  let s;
+  try {
+    s = await invoke("llm_status");
+  } catch {
+    return;
+  }
+  const el = $("model-status");
+  switch (s.state) {
+    case "downloading":
+      el.textContent = s.total
+        ? `Downloading ${Math.floor((100 * s.downloaded) / s.total)}%`
+        : "Downloading";
+      break;
+    case "loading":
+      el.textContent = "Loading";
+      break;
+    case "failed":
+      el.textContent = s.error;
+      break;
+    default:
+      el.textContent = "";
+  }
+  if (s.state !== "ready" && s.state !== "failed") statusTimer = setTimeout(pollModelStatus, 1000);
+}
+
 async function loadSettings() {
   try {
     const settings = await invoke("settings_get");
     applyTheme(settings.appearance.theme);
+    nudgeTimes = settings.nudge.times;
+    renderNudgeTimes();
+    llm = settings.llm;
+    await fillModels();
+    showModel();
   } catch (err) {
     report(err);
   }

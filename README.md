@@ -12,8 +12,8 @@ speech-to-text (sherpa-onnx + SenseVoice).
 - [x] Notes UI: text box with Suggest / Transcribe / Note, paginated and
       searchable list, editor panel with reminders
 - [x] Suggest (LLM prompt over a sample of recent notes)
-- [x] Settings button and page: theme
-- [ ] Settings page: LLM, transcription and nudges; apply them at startup
+- [x] Settings button and page: theme, nudge times, model (preset or custom GGUF URL/file)
+- [ ] Settings page: transcription
 - [ ] Notifications on desktop and Android: reminders and nudges
 
 ## Layout
@@ -56,12 +56,13 @@ Three kinds of record, in a schema versioned with `PRAGMA user_version`
 milliseconds.
 
 **Notes** are text blobs with no title: `id`, `text`, `created_at`,
-`modified_at`, `notified_at` (last reminder or nudge about it) and a
-`deleted` flag for soft delete. Ids are never reused.
+`modified_at`, `notified_at` (last reminder or nudge about it), a `deleted`
+flag for soft delete, and a `done` flag: a done note stays listed but sends
+no reminders or nudges. Ids are never reused.
 
 | | |
 |---|---|
-| Write | `create_note`, `update_note` (bumps `modified_at`), `delete_note` / `restore_note` (the flag), `purge_note`, `purge_deleted` (empty the trash), `mark_note_notified` |
+| Write | `create_note`, `update_note` (bumps `modified_at`), `delete_note` / `restore_note` (the flag), `purge_note`, `purge_deleted` (empty the trash), `set_note_done`, `mark_note_notified` |
 | Read | `get_note`; `list_notes` (newest first) and `search_notes` (FTS5, best match first, with a snippet), both paged by `NoteQuery { deleted: exclude/include/only, offset, limit }` |
 | Notifications | `sample_notes(count, window)`: random notes from the most recent ones, for Suggest; `nudge_candidate(quiet_since)`: a random note not notified about since then |
 
@@ -73,8 +74,8 @@ Blank text is refused. Search requires every word, the last as a prefix
 `add_reminder`, `get_reminder`, `reminders_for(note)`, `update_reminder`
 (makes it pending again), `delete_reminder`. For the scheduler:
 `due_reminders(now)` (pending, with their notes), `next_reminder_at()` and
-`mark_reminder_notified` (also stamps the note). Reminders on deleted notes
-never come due.
+`mark_reminder_notified` (also stamps the note). Reminders on deleted or
+done notes never come due.
 
 **Settings** are typed (`Settings` in `app-surface`) with a default for every
 field, stored one row per section:
@@ -82,7 +83,7 @@ field, stored one row per section:
 | Section | Fields |
 |---|---|
 | `appearance` | `theme` (`system`, `light`, `dark`) |
-| `llm` | `enabled`, `model_url` (`null` = built-in model), `suggest_prompt`, `temperature`, `max_tokens`, `sample_size`, `sample_window` |
+| `llm` | `enabled`, `model` (a preset id or `custom`), `custom_model` (GGUF URL or absolute path), `suggest_prompt`, `temperature`, `max_tokens`, `sample_size`, `sample_window` |
 | `transcription` | `enabled`, `language` (`auto`, `en`, `zh`, `ja`, `ko`, `yue`), `use_itn` |
 | `nudge` | `enabled`, `times` (`["HH:MM", ...]`, local), `quiet_hours` |
 
@@ -90,6 +91,20 @@ field, stored one row per section:
 default; the result is validated and nothing changes if it is invalid) and
 `reset_settings`. A stored section that no longer parses falls back to its
 defaults, so the app always starts.
+
+`LocalManager` starts the LLM and transcriber from the stored settings, and
+`Manager::apply_settings` (called by the `settings_update` command) restarts
+whichever one's settings changed.
+
+Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
+
+| id | Size | For |
+|---|---|---|
+| `qwen2.5-0.5b` (default) | 490 MB | Fastest; any phone |
+| `gemma-3-1b` | 806 MB | Best for phones |
+| `llama-3.2-1b` | 808 MB | Phones |
+| `llama-3.2-3b` | 2.0 GB | Recent phones and laptops |
+| `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
 
 ### LLMManager
 
@@ -115,11 +130,11 @@ Models are stored under `<app data dir>/models`.
 
 ## Tauri commands
 
-`note_create/get/update/delete/restore/purge/purge_deleted/list/search`,
+`note_create/get/update/delete/restore/set_done/purge/purge_deleted/list/search`,
 `note_suggest` (streams a suggestion like `llm_prompt_stream`),
 `note_suggest_clean`,
 `reminder_add/list/update/delete`, `settings_get/update/reset`,
-`llm_status`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" |
+`llm_models` (the presets), `llm_status`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" |
 "done" | "error"}` over a `Channel`), `transcription_status`, `transcribe`
 (samples + sample rate), `transcribe_pcm16` (raw 16-bit PCM body, rate in a
 `sample-rate` header), `transcribe_wav`. Errors are `{kind, message}`.

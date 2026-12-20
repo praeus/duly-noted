@@ -20,6 +20,7 @@ pub fn run() {
         .try_init();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             tracing::info!("data directory: {}", data_dir.display());
@@ -35,6 +36,7 @@ pub fn run() {
             commands::note_update,
             commands::note_delete,
             commands::note_restore,
+            commands::note_set_done,
             commands::note_purge,
             commands::note_purge_deleted,
             commands::note_list,
@@ -48,6 +50,7 @@ pub fn run() {
             commands::settings_get,
             commands::settings_update,
             commands::settings_reset,
+            commands::llm_models,
             commands::llm_status,
             commands::llm_prompt,
             commands::llm_prompt_stream,

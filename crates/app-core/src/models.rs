@@ -13,7 +13,7 @@ use crate::{Error, Result};
 
 /// One file a model needs, fetched from `url` into the model directory as
 /// `file_name` when it is not there yet.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelFile {
     pub url: String,
     pub file_name: String,

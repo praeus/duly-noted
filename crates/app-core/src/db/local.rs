@@ -17,7 +17,8 @@ use crate::{Error, Result, Settings};
 
 /// Schema versions, in order. `PRAGMA user_version` records how many have
 /// been applied; append new ones, never edit old ones.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 -- AUTOINCREMENT so a purged note's id is never reused: a notification that
 -- is still on screen must not open a different note.
 CREATE TABLE note (
@@ -66,12 +67,18 @@ CREATE TABLE setting (
     value      TEXT NOT NULL CHECK (json_valid(value)),
     updated_at INTEGER NOT NULL
 );
-"#];
+"#,
+    r#"
+-- A done note still shows, but no longer sends reminders or nudges.
+ALTER TABLE note ADD COLUMN done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1));
+"#,
+];
 
-const NOTE_COLUMNS: &str = "n.id, n.text, n.created_at, n.modified_at, n.notified_at, n.deleted";
+const NOTE_COLUMNS: &str =
+    "n.id, n.text, n.created_at, n.modified_at, n.notified_at, n.deleted, n.done";
 /// `NOTE_COLUMNS` unqualified, for RETURNING.
-const NOTE_FIELDS: &str = "id, text, created_at, modified_at, notified_at, deleted";
-const NOTE_COLUMN_COUNT: i32 = 6;
+const NOTE_FIELDS: &str = "id, text, created_at, modified_at, notified_at, deleted, done";
+const NOTE_COLUMN_COUNT: i32 = 7;
 const REMINDER_COLUMNS: &str = "r.id, r.note_id, r.remind_at, r.notified_at, r.created_at";
 const REMINDER_FIELDS: &str = "id, note_id, remind_at, notified_at, created_at";
 const REMINDER_COLUMN_COUNT: i32 = 5;
@@ -234,6 +241,15 @@ impl DBManager for LocalDBManager {
         .ok_or_else(|| note_not_found(id))
     }
 
+    async fn set_note_done(&self, id: NoteId, done: bool) -> Result<Note> {
+        self.note_query(
+            &format!("UPDATE note SET done = ?2 WHERE id = ?1 RETURNING {NOTE_FIELDS}"),
+            [id, done as i64],
+        )
+        .await?
+        .ok_or_else(|| note_not_found(id))
+    }
+
     async fn purge_note(&self, id: NoteId) -> Result<bool> {
         let conn = self.conn.lock().await;
         Ok(conn.execute("DELETE FROM note WHERE id = ?1", [id]).await? > 0)
@@ -350,7 +366,8 @@ impl DBManager for LocalDBManager {
         self.note_query(
             &format!(
                 "SELECT {NOTE_COLUMNS} FROM note n
-                 WHERE n.deleted = 0 AND (n.notified_at IS NULL OR n.notified_at < ?1)
+                 WHERE n.deleted = 0 AND n.done = 0
+                   AND (n.notified_at IS NULL OR n.notified_at < ?1)
                  ORDER BY random() LIMIT 1"
             ),
             [quiet_since],
@@ -431,7 +448,8 @@ impl DBManager for LocalDBManager {
                 &format!(
                     "SELECT {REMINDER_COLUMNS}, {NOTE_COLUMNS}
                      FROM reminder r JOIN note n ON n.id = r.note_id
-                     WHERE r.notified_at IS NULL AND r.remind_at <= ?1 AND n.deleted = 0
+                     WHERE r.notified_at IS NULL AND r.remind_at <= ?1
+                       AND n.deleted = 0 AND n.done = 0
                      ORDER BY r.remind_at, r.id"
                 ),
                 [now],
@@ -452,7 +470,7 @@ impl DBManager for LocalDBManager {
         let mut rows = conn
             .query(
                 "SELECT min(r.remind_at) FROM reminder r JOIN note n ON n.id = r.note_id
-                 WHERE r.notified_at IS NULL AND n.deleted = 0",
+                 WHERE r.notified_at IS NULL AND n.deleted = 0 AND n.done = 0",
                 (),
             )
             .await?;
@@ -639,6 +657,7 @@ fn note_from_row(row: &Row, at: i32) -> Result<Note> {
         modified_at: row.get(at + 3)?,
         notified_at: row.get(at + 4)?,
         deleted: row.get::<i64>(at + 5)? != 0,
+        done: row.get::<i64>(at + 6)? != 0,
     })
 }
 

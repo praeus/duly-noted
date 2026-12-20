@@ -179,6 +179,14 @@ svg {
   overflow: hidden;
 }
 
+.notes button.done[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.notes li.is-done .text {
+  color: var(--muted);
+}
+
 .notes time,
 .reminders time {
   font-size: 0.8rem;
@@ -262,6 +270,77 @@ svg {
   justify-content: space-between;
   gap: 12px;
   padding: 0 4px;
+}
+
+.setting.stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.panel .setting + .setting {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+select {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 8px 14px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chips-list {
+  display: contents;
+  list-style: none;
+}
+
+.chips-list li {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 2px 2px 2px 12px;
+}
+
+.chips-list .icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.inline-form {
+  display: flex;
+  gap: 8px;
+}
+
+.inline-form[hidden] {
+  display: none;
+}
+
+.inline-form input {
+  flex: 1;
+  padding: 8px 14px;
+  border-radius: 999px;
+}
+
+.chips .inline-form input {
+  width: auto;
+}
+
+.status {
+  color: var(--muted);
+  padding: 0 4px;
+  overflow-wrap: anywhere;
 }
 
 .segmented {
