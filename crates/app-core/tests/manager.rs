@@ -40,7 +40,7 @@ async fn database_works_through_the_manager() {
 
     let db = manager.db();
     let note = db.create_note("write tests").await.unwrap();
-    db.add_reminder(note.id, 1).await.unwrap();
+    db.add_reminder(note.id, 1, None).await.unwrap();
     db.update_settings(json!({"nudge": {"quiet_hours": 1}}))
         .await
         .unwrap();

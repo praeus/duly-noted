@@ -245,13 +245,14 @@ svg {
 
 .reminder-form {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 
-.reminder-form input {
-  flex: 1;
-  padding: 8px 14px;
-  border-radius: 999px;
+/* Its parts wrap along with the Remind button. */
+.reminder-picker {
+  display: contents;
 }
 
 #open-settings {

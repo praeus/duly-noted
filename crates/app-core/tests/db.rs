@@ -1,6 +1,8 @@
 //! DBManager behaviour against a real libSQL database.
 
-use app_core::{DBManager, DeletedFilter, Error, LocalDBManager, NoteQuery, Settings, TimeOfDay};
+use app_core::{
+    DBManager, DeletedFilter, Error, LocalDBManager, NoteQuery, Repeat, Settings, TimeOfDay,
+};
 use serde_json::json;
 
 async fn db() -> LocalDBManager {
@@ -278,8 +280,8 @@ async fn nudge_picks_a_quiet_note() {
 #[tokio::test]
 async fn done_notes_stay_listed_but_stop_notifying() {
     let (db, ids) = db_with_notes(&["dentist", "garden"]).await;
-    db.add_reminder(ids[0], 1_000).await.unwrap();
-    db.add_reminder(ids[1], 2_000).await.unwrap();
+    db.add_reminder(ids[0], 1_000, None).await.unwrap();
+    db.add_reminder(ids[1], 2_000, None).await.unwrap();
 
     let before = db.get_note(ids[0]).await.unwrap().unwrap();
     let done = db.set_note_done(ids[0], true).await.unwrap();
@@ -324,6 +326,12 @@ async fn databases_from_older_versions_are_upgraded() {
                  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
                  created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
                  notified_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE reminder (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 note_id INTEGER NOT NULL REFERENCES note(id) ON DELETE CASCADE,
+                 remind_at INTEGER NOT NULL, notified_at INTEGER,
+                 created_at INTEGER NOT NULL);
+             CREATE INDEX reminder_pending_idx ON reminder(remind_at) WHERE notified_at IS NULL;
              INSERT INTO note (text, created_at, modified_at) VALUES ('old note', 1, 1);
              PRAGMA user_version = 1;",
         )
@@ -334,6 +342,7 @@ async fn databases_from_older_versions_are_upgraded() {
     let note = db.get_note(1).await.unwrap().unwrap();
     assert_eq!(note.text, "old note");
     assert!(!note.done);
+    assert_eq!(db.add_reminder(1, 5, None).await.unwrap().repeat, None);
 }
 
 // ----- reminders -----------------------------------------------------------
@@ -341,9 +350,9 @@ async fn databases_from_older_versions_are_upgraded() {
 #[tokio::test]
 async fn reminders_belong_to_notes() {
     let (db, ids) = db_with_notes(&["dentist", "garden"]).await;
-    let later = db.add_reminder(ids[0], 2_000).await.unwrap();
-    let sooner = db.add_reminder(ids[0], 1_000).await.unwrap();
-    db.add_reminder(ids[1], 1_500).await.unwrap();
+    let later = db.add_reminder(ids[0], 2_000, None).await.unwrap();
+    let sooner = db.add_reminder(ids[0], 1_000, None).await.unwrap();
+    db.add_reminder(ids[1], 1_500, None).await.unwrap();
     assert!(later.is_pending());
     assert_eq!(later.note_id, ids[0]);
     assert_eq!(
@@ -355,11 +364,11 @@ async fn reminders_belong_to_notes() {
     assert_eq!(for_dentist, [sooner.clone(), later.clone()]);
 
     assert!(matches!(
-        db.add_reminder(999, 1).await,
+        db.add_reminder(999, 1, None).await,
         Err(Error::NotFound(_))
     ));
     assert!(matches!(
-        db.update_reminder(999, 1).await,
+        db.update_reminder(999, 1, None).await,
         Err(Error::NotFound(_))
     ));
 
@@ -376,12 +385,44 @@ async fn reminders_belong_to_notes() {
 }
 
 #[tokio::test]
+async fn weekly_reminders_move_on_a_week_when_they_fire() {
+    const WEEK: i64 = 7 * 24 * 3_600_000;
+    let (db, ids) = db_with_notes(&["bins out"]).await;
+    let start = 1_700_000_000_000;
+    let weekly = db
+        .add_reminder(ids[0], start, Some(Repeat::Weekly))
+        .await
+        .unwrap();
+    assert_eq!(weekly.repeat, Some(Repeat::Weekly));
+
+    assert_eq!(db.due_reminders(start).await.unwrap().len(), 1);
+    let fired = db
+        .mark_reminder_notified(weekly.id, start + 5)
+        .await
+        .unwrap();
+    assert_eq!(fired.notified_at, Some(start + 5));
+    assert!(fired.is_pending());
+    // Same weekday and local time a week on (to the hour, in case daylight
+    // saving changed in between).
+    let next = fired.remind_at - start;
+    assert!((next - WEEK).abs() <= 3_600_000, "moved by {next} ms");
+    assert!(db.due_reminders(start + 10).await.unwrap().is_empty());
+    assert_eq!(db.next_reminder_at().await.unwrap(), Some(fired.remind_at));
+
+    // Made one-off again, it fires once.
+    let once = db.update_reminder(weekly.id, start, None).await.unwrap();
+    assert_eq!(once.repeat, None);
+    db.mark_reminder_notified(once.id, start + 5).await.unwrap();
+    assert_eq!(db.next_reminder_at().await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn due_reminders_fire_once() {
     let (db, ids) = db_with_notes(&["dentist", "garden", "trash"]).await;
-    let r1 = db.add_reminder(ids[0], 1_000).await.unwrap();
-    let r2 = db.add_reminder(ids[1], 2_000).await.unwrap();
-    let r3 = db.add_reminder(ids[1], 3_000).await.unwrap();
-    db.add_reminder(ids[2], 500).await.unwrap();
+    let r1 = db.add_reminder(ids[0], 1_000, None).await.unwrap();
+    let r2 = db.add_reminder(ids[1], 2_000, None).await.unwrap();
+    let r3 = db.add_reminder(ids[1], 3_000, None).await.unwrap();
+    db.add_reminder(ids[2], 500, None).await.unwrap();
     db.delete_note(ids[2]).await.unwrap();
 
     // Reminders on deleted notes never come due.
@@ -404,7 +445,7 @@ async fn due_reminders_fire_once() {
     assert_eq!(db.next_reminder_at().await.unwrap(), Some(3_000));
 
     // Moving a fired reminder makes it pending again.
-    let moved = db.update_reminder(r1.id, 4_000).await.unwrap();
+    let moved = db.update_reminder(r1.id, 4_000, None).await.unwrap();
     assert!(moved.is_pending());
     db.mark_reminder_notified(r3.id, 3_001).await.unwrap();
     assert_eq!(db.next_reminder_at().await.unwrap(), Some(4_000));

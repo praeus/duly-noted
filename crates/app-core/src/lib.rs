@@ -15,6 +15,7 @@ pub mod db;
 pub mod llm;
 pub mod manager;
 pub mod models;
+pub mod repeat;
 pub mod suggest;
 pub mod transcription;
 

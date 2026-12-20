@@ -5,7 +5,8 @@
 
 use app_core::{
     suggest, AudioClip, Error, GenerateOptions, ModelPreset, ModelStatus, Note, NoteHit, NoteId,
-    NoteQuery, Page, Reminder, ReminderId, Settings, TokenStream, Transcript, MODEL_PRESETS,
+    NoteQuery, Page, Reminder, ReminderId, Repeat, Settings, TokenStream, Transcript,
+    MODEL_PRESETS,
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -89,8 +90,9 @@ pub async fn reminder_add(
     state: State<'_, AppState>,
     note_id: NoteId,
     remind_at: i64,
+    repeat: Option<Repeat>,
 ) -> Result<Reminder> {
-    state.0.db().add_reminder(note_id, remind_at).await
+    state.0.db().add_reminder(note_id, remind_at, repeat).await
 }
 
 #[tauri::command]
@@ -103,8 +105,9 @@ pub async fn reminder_update(
     state: State<'_, AppState>,
     id: ReminderId,
     remind_at: i64,
+    repeat: Option<Repeat>,
 ) -> Result<Reminder> {
-    state.0.db().update_reminder(id, remind_at).await
+    state.0.db().update_reminder(id, remind_at, repeat).await
 }
 
 #[tauri::command]
