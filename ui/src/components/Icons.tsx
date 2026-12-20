@@ -18,6 +18,12 @@ export const BackIcon = () => (
   </svg>
 );
 
+export const ForwardIcon = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M9 5l7 7-7 7" />
+  </svg>
+);
+
 export const BellIcon = () => (
   <svg viewBox="0 0 24 24" aria-hidden="true">
     <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" />

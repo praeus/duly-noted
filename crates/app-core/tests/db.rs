@@ -527,6 +527,12 @@ async fn invalid_settings_change_nothing() {
         json!({"llm": {"temperature": "hot"}}),
         json!({"llm": {"sample_size": 20, "sample_window": 10}}),
         json!({"llm": {"model": "gpt-9"}}),
+        json!({"llm": {"top_k": 0}}),
+        json!({"llm": {"top_p": 0}}),
+        json!({"llm": {"top_p": 1.5}}),
+        json!({"llm": {"context_size": 100}}),
+        json!({"llm": {"threads": 0}}),
+        json!({"llm": {"seed": -1}}),
         json!({"llm": {"model": "custom"}}),
         json!({"llm": {"model": "custom", "custom_model": "file:///etc/passwd"}}),
         json!({"llm": {"model": "custom", "custom_model": "https://example.com/model"}}),
@@ -541,6 +547,27 @@ async fn invalid_settings_change_nothing() {
         assert!(matches!(err, Error::InvalidArgument(_)), "{patch}: {err:?}");
     }
     assert_eq!(db.get_settings().await.unwrap().llm.temperature, 1.0);
+}
+
+#[tokio::test]
+async fn advanced_llm_settings_save_and_reset() {
+    let db = db().await;
+    let patch =
+        json!({"llm": {"top_k": 20, "top_p": 0.5, "seed": 7, "context_size": 2048, "threads": 2}});
+    let llm = db.update_settings(patch).await.unwrap().llm;
+    assert_eq!(
+        (
+            llm.top_k,
+            llm.top_p,
+            llm.seed,
+            llm.context_size,
+            llm.threads
+        ),
+        (20, 0.5, Some(7), 2048, Some(2))
+    );
+    let patch = json!({"llm": {"top_k": null, "top_p": null, "seed": null, "context_size": null, "threads": null}});
+    let llm = db.update_settings(patch).await.unwrap().llm;
+    assert_eq!(llm, Settings::default().llm);
 }
 
 #[test]

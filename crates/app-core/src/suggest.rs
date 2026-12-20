@@ -52,7 +52,10 @@ pub fn options(settings: &LlmSettings) -> GenerateOptions {
         system: Some(settings.suggest_prompt.clone()),
         max_tokens: settings.max_tokens,
         temperature: settings.temperature,
-        ..GenerateOptions::default()
+        top_k: settings.top_k as i32,
+        top_p: settings.top_p,
+        seed: settings.seed,
+        raw: false,
     }
 }
 
@@ -98,6 +101,19 @@ mod tests {
         assert_eq!(lines[1], format!("- {}…", "x".repeat(MAX_NOTE_CHARS)));
         assert_eq!(lines[2], "- newer line");
         assert!(p.ends_with("Write one new note for me."));
+    }
+
+    #[test]
+    fn options_follow_settings() {
+        let settings = LlmSettings {
+            top_k: 12,
+            top_p: 0.5,
+            seed: Some(3),
+            ..LlmSettings::default()
+        };
+        let o = options(&settings);
+        assert_eq!((o.top_k, o.top_p, o.seed), (12, 0.5, Some(3)));
+        assert_eq!(o.system.as_deref(), Some(settings.suggest_prompt.as_str()));
     }
 
     #[test]
