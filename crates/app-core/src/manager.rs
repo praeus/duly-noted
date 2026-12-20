@@ -1,5 +1,7 @@
 //! The [`Manager`] that ties the services together.
 
+#[cfg(feature = "llm")]
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -129,9 +131,15 @@ impl LocalManager {
                 Some(c) => Arc::new(crate::llm::LocalLLMManager::start(c.clone())),
                 None => Arc::new(UnavailableLLM("the LLM is turned off".into())),
             };
-            // Dropping the old manager stops its model once its current
-            // request (if any) finishes.
+            // Dropping the old manager stops its download or model; one
+            // generation in progress runs to its end.
             *self.llm.write().unwrap() = llm;
+            // Turned off by the settings: free the space its models took.
+            if let (None, Some(base)) =
+                (&wanted.llm, self.base.as_ref().and_then(|b| b.llm.as_ref()))
+            {
+                remove_soon(downloaded_llm_files(&base.model_dir));
+            }
         }
         #[cfg(not(feature = "llm"))]
         if all {
@@ -148,6 +156,12 @@ impl LocalManager {
                 None => Arc::new(UnavailableTranscriber("transcription is turned off".into())),
             };
             *self.transcription.write().unwrap() = transcription;
+            if let (None, Some(base)) = (
+                &wanted.transcription,
+                self.base.as_ref().and_then(|b| b.transcription.as_ref()),
+            ) {
+                remove_soon(transcriber_files(base));
+            }
         }
         #[cfg(not(feature = "transcription"))]
         if all {
@@ -158,6 +172,98 @@ impl LocalManager {
 
         *running = wanted;
     }
+}
+
+/// Every model file the LLM may have downloaded into `dir` (also custom
+/// downloads), and their unfinished `.part` downloads.
+#[cfg(feature = "llm")]
+fn downloaded_llm_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            p.is_file()
+                && (name.ends_with(".gguf") || name.contains(".gguf.") && name.ends_with(".part"))
+        })
+        .collect()
+}
+
+/// The transcriber's model files, their `.part` downloads, and the folders
+/// they are in (removed if left empty).
+#[cfg(feature = "transcription")]
+fn transcriber_files(config: &TranscriberConfig) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for file in [&config.model, &config.tokens] {
+        let path = config.model_dir.join(&file.file_name);
+        if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+            let prefix = format!("{}.", name.to_string_lossy());
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                paths.extend(
+                    entries
+                        .filter_map(|e| e.ok())
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            let n = p.file_name().unwrap_or_default().to_string_lossy();
+                            n.starts_with(&prefix) && n.ends_with(".part")
+                        }),
+                );
+            }
+            if dir != config.model_dir {
+                paths.push(dir.to_owned());
+            }
+        }
+        paths.insert(0, path);
+    }
+    paths
+}
+
+/// Delete files (and empty folders) in the background. A model that was just
+/// stopped may still have its file open for a moment (Windows refuses to
+/// delete an open file), so retry for a while.
+#[cfg(any(feature = "llm", feature = "transcription"))]
+fn remove_soon(paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut left = paths;
+        for _ in 0..20 {
+            let mut failed = Vec::new();
+            for path in left {
+                let result = if path.is_dir() {
+                    tokio::fs::remove_dir(&path).await
+                } else {
+                    tokio::fs::remove_file(&path).await
+                };
+                match result {
+                    Ok(()) => tracing::info!("removed {}", path.display()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    // A folder that still holds other files stays.
+                    Err(_)
+                        if path.is_dir()
+                            && std::fs::read_dir(&path)
+                                .map_or(true, |mut d| d.next().is_some()) => {}
+                    Err(_) => failed.push(path),
+                }
+            }
+            if failed.is_empty() {
+                return;
+            }
+            left = failed;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        for path in left {
+            tracing::warn!("could not remove {}", path.display());
+        }
+    });
 }
 
 /// The service configurations `settings` ask for, on top of `base`. A service

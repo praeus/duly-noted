@@ -490,6 +490,7 @@ async function saveNudgeTimes(times) {
     const settings = await invoke("settings_update", { patch: { nudge: { times } } });
     nudgeTimes = settings.nudge.times;
     renderNudgeTimes();
+    showTranscription(settings.transcription.enabled);
   } catch (err) {
     report(err);
   }
@@ -509,6 +510,7 @@ async function fillModels() {
   const presets = await invoke("llm_models");
   const option = (value, text) => Object.assign(document.createElement("option"), { value, text });
   $("model").replaceChildren(
+    option("none", "No model"),
     ...presets.map((p) => option(p.id, `${p.name} · ${formatSize(p.size_mb)} · ${p.note}`)),
     option("custom", "Custom GGUF…"),
   );
@@ -519,9 +521,11 @@ function formatSize(mb) {
 }
 
 function showModel() {
-  $("model").value = llm.model;
-  $("custom-model").hidden = llm.model !== "custom";
+  $("model").value = llm.enabled ? llm.model : "none";
+  $("custom-model").hidden = !llm.enabled || llm.model !== "custom";
   $("custom-model-input").value = llm.custom_model ?? "";
+  $("suggest").disabled = !llm.enabled;
+  if (!llm.enabled) $("model-status").textContent = "";
 }
 
 async function saveModel(patch) {
@@ -536,18 +540,22 @@ async function saveModel(patch) {
 }
 
 $("model").addEventListener("change", (e) => {
-  if (e.target.value === "custom") {
+  const value = e.target.value;
+  if (value === "none") {
+    // Stops the model and deletes its downloaded files.
+    saveModel({ enabled: false });
+  } else if (value === "custom") {
     // Wait for a URL or file before switching.
     $("custom-model").hidden = false;
     $("custom-model-input").focus();
   } else {
-    saveModel({ model: e.target.value });
+    saveModel({ enabled: true, model: value });
   }
 });
 
 $("custom-model").addEventListener("submit", (e) => {
   e.preventDefault();
-  saveModel({ model: "custom", custom_model: $("custom-model-input").value.trim() });
+  saveModel({ enabled: true, model: "custom", custom_model: $("custom-model-input").value.trim() });
 });
 
 // Android's file picker gives content URIs, not paths: there, use a URL.
@@ -559,7 +567,7 @@ $("browse-model").addEventListener("click", async () => {
     });
     if (path) {
       $("custom-model-input").value = path;
-      saveModel({ model: "custom", custom_model: path });
+      saveModel({ enabled: true, model: "custom", custom_model: path });
     }
   } catch (err) {
     report(err);
@@ -569,7 +577,7 @@ $("browse-model").addEventListener("click", async () => {
 let statusTimer;
 async function pollModelStatus() {
   clearTimeout(statusTimer);
-  if ($("settings").hidden) return;
+  if ($("settings").hidden || !llm?.enabled) return;
   let s;
   try {
     s = await invoke("llm_status");
@@ -595,12 +603,35 @@ async function pollModelStatus() {
   if (s.state !== "ready" && s.state !== "failed") statusTimer = setTimeout(pollModelStatus, 1000);
 }
 
+// Transcription on or off. Off stops it and deletes its model files.
+function showTranscription(enabled) {
+  for (const b of $("transcription").children) {
+    b.setAttribute("aria-pressed", String((b.dataset.value === "on") === enabled));
+  }
+  $("transcribe").disabled = !enabled;
+  if (!enabled && recorder.stream) stopRecording($("transcribe")); // discard
+}
+
+$("transcription").addEventListener("click", async (e) => {
+  const value = e.target.closest("button")?.dataset.value;
+  if (!value) return;
+  try {
+    const settings = await invoke("settings_update", {
+      patch: { transcription: { enabled: value === "on" } },
+    });
+    showTranscription(settings.transcription.enabled);
+  } catch (err) {
+    report(err);
+  }
+});
+
 async function loadSettings() {
   try {
     const settings = await invoke("settings_get");
     applyTheme(settings.appearance.theme);
     nudgeTimes = settings.nudge.times;
     renderNudgeTimes();
+    showTranscription(settings.transcription.enabled);
     llm = settings.llm;
     await fillModels();
     showModel();

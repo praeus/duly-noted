@@ -81,6 +81,14 @@ struct Request {
 pub struct LocalLLMManager {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<ModelStatus>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for LocalLLMManager {
+    /// Stop downloading or loading the model, and free it.
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl LocalLLMManager {
@@ -89,8 +97,12 @@ impl LocalLLMManager {
     pub fn start(config: LlmConfig) -> Self {
         let (status_tx, status) = watch::channel(ModelStatus::Pending);
         let (requests, rx) = mpsc::channel(64);
-        tokio::spawn(run(config, status_tx, rx));
-        Self { requests, status }
+        let task = tokio::spawn(run(config, status_tx, rx)).abort_handle();
+        Self {
+            requests,
+            status,
+            task,
+        }
     }
 }
 

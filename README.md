@@ -13,7 +13,7 @@ speech-to-text (sherpa-onnx + SenseVoice).
       searchable list, editor panel with reminders
 - [x] Suggest (LLM prompt over a sample of recent notes)
 - [x] Settings button and page: theme, nudge times, model (preset or custom GGUF URL/file)
-- [ ] Settings page: transcription
+- [x] Settings page: transcription on/off, "No model" (both delete their model files)
 - [ ] Notifications on desktop and Android: reminders and nudges
 
 ## Layout
@@ -94,7 +94,10 @@ defaults, so the app always starts.
 
 `LocalManager` starts the LLM and transcriber from the stored settings, and
 `Manager::apply_settings` (called by the `settings_update` command) restarts
-whichever one's settings changed.
+whichever one's settings changed. Turning one off (`llm.enabled` or
+`transcription.enabled` false: "No model" and Transcription Off in the
+settings panel) stops it and deletes its downloaded model files; the UI
+disables Suggest or Transcribe.
 
 Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
 

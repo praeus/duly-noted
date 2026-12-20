@@ -63,6 +63,14 @@ struct Request {
 pub struct LocalTranscriptionManager {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<ModelStatus>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for LocalTranscriptionManager {
+    /// Stop downloading or loading the model, and free it.
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl LocalTranscriptionManager {
@@ -71,8 +79,12 @@ impl LocalTranscriptionManager {
     pub fn start(config: TranscriberConfig) -> Self {
         let (status_tx, status) = watch::channel(ModelStatus::Pending);
         let (requests, rx) = mpsc::channel(16);
-        tokio::spawn(run(config, status_tx, rx));
-        Self { requests, status }
+        let task = tokio::spawn(run(config, status_tx, rx)).abort_handle();
+        Self {
+            requests,
+            status,
+            task,
+        }
     }
 }
 

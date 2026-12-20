@@ -99,6 +99,7 @@ async fn services_follow_the_settings() {
         .update_settings(json!({"llm": {"enabled": false}}))
         .await
         .unwrap();
+    #[allow(unused_mut)]
     let mut config = ManagerConfig::new(dir.path());
     #[cfg(feature = "transcription")]
     {
@@ -129,6 +130,63 @@ async fn services_follow_the_settings() {
         let err = manager.llm().wait_ready().await.unwrap_err();
         assert!(err.to_string().contains("missing.gguf"), "{err}");
     }
+}
+
+/// Turning a service off deletes its downloaded models, and only those.
+#[cfg(all(feature = "llm", feature = "transcription"))]
+#[tokio::test]
+async fn turned_off_services_delete_their_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let sense_voice = models.join("sense-voice-2024-07-17");
+    std::fs::create_dir_all(&sense_voice).unwrap();
+    let llm_files = ["a.gguf", "B.GGUF", "c.gguf.0123abcd.part"];
+    for name in llm_files {
+        std::fs::write(models.join(name), b"x").unwrap();
+    }
+    std::fs::write(sense_voice.join("model.int8.onnx"), b"x").unwrap();
+    std::fs::write(sense_voice.join("tokens.txt.99.part"), b"x").unwrap();
+    std::fs::write(models.join("keep.txt"), b"x").unwrap();
+
+    LocalDBManager::open(dir.path().join("app.db"))
+        .await
+        .unwrap()
+        .update_settings(json!({"llm": {"enabled": false}}))
+        .await
+        .unwrap();
+    let mut config = ManagerConfig::new(dir.path());
+    // Point the transcriber's download at nothing, in case it starts.
+    config.transcription.as_mut().unwrap().model.url = common::DEAD_URL.into();
+    config.transcription.as_mut().unwrap().tokens.url = common::DEAD_URL.into();
+    let manager = LocalManager::start(config).await.unwrap();
+
+    let gone = |path: std::path::PathBuf| async move {
+        for _ in 0..50 {
+            if !path.exists() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        false
+    };
+    // The LLM was off from the start: its files go.
+    for name in llm_files {
+        assert!(gone(models.join(name)).await, "{name}");
+    }
+    assert!(sense_voice.join("model.int8.onnx").exists());
+
+    manager
+        .db()
+        .update_settings(json!({"transcription": {"enabled": false}}))
+        .await
+        .unwrap();
+    manager.apply_settings().await.unwrap();
+    assert!(gone(sense_voice.clone()).await);
+    assert!(models.join("keep.txt").exists());
+    assert!(matches!(
+        manager.transcription().wait_ready().await,
+        Err(Error::ModelUnavailable(_))
+    ));
 }
 
 #[tokio::test]
