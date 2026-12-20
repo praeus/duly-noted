@@ -25,3 +25,7 @@ tokio.workspace = true
 futures.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The JNI function the watch listener service calls (src/watch.rs).
+jni = "0.21"

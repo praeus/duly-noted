@@ -149,6 +149,12 @@ pub trait DBManager: Send + Sync {
 
     /// Store a new note. Fails with `InvalidArgument` if `text` is blank.
     async fn create_note(&self, text: &str) -> Result<Note>;
+    /// Store a note made elsewhere (on the watch), at most once per `key`:
+    /// returns the new note, or `None` if a note with this key was already
+    /// imported (even if it has since been purged). `created_at` (Unix ms)
+    /// becomes its creation and modification time. Fails with
+    /// `InvalidArgument` if `text` is blank.
+    async fn import_note(&self, key: &str, text: &str, created_at: i64) -> Result<Option<Note>>;
     /// A note by id, deleted or not.
     async fn get_note(&self, id: NoteId) -> Result<Option<Note>>;
     /// Replace a note's text and bump `modified_at`. Fails with `NotFound` if

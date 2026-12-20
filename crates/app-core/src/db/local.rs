@@ -72,6 +72,15 @@ CREATE TABLE setting (
 -- A done note still shows, but no longer sends reminders or nudges.
 ALTER TABLE note ADD COLUMN done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1));
 "#,
+    r#"
+-- Keys of notes imported from elsewhere (the watch), so a note delivered
+-- twice is stored once. No foreign key: the key outlives a purged note.
+CREATE TABLE note_import (
+    key         TEXT PRIMARY KEY NOT NULL,
+    note_id     INTEGER NOT NULL,
+    imported_at INTEGER NOT NULL
+);
+"#,
 ];
 
 const NOTE_COLUMNS: &str =
@@ -199,6 +208,42 @@ impl DBManager for LocalDBManager {
         )
         .await?
         .ok_or_else(|| Error::Db("insert returned no row".into()))
+    }
+
+    async fn import_note(&self, key: &str, text: &str, created_at: i64) -> Result<Option<Note>> {
+        check_text(text)?;
+        let conn = self.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let mut rows = tx
+            .query("SELECT 1 FROM note_import WHERE key = ?1", [key])
+            .await?;
+        if rows.next().await?.is_some() {
+            return Ok(None);
+        }
+        drop(rows);
+        let mut rows = tx
+            .query(
+                &format!(
+                    "INSERT INTO note (text, created_at, modified_at) VALUES (?1, ?2, ?2)
+                     RETURNING {NOTE_FIELDS}"
+                ),
+                params![text, created_at],
+            )
+            .await?;
+        let note = match rows.next().await? {
+            Some(row) => note_from_row(&row, 0)?,
+            None => return Err(Error::Db("insert returned no row".into())),
+        };
+        drop(rows);
+        tx.execute(
+            "INSERT INTO note_import (key, note_id, imported_at) VALUES (?1, ?2, ?3)",
+            params![key, note.id, now_ms()],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some(note))
     }
 
     async fn get_note(&self, id: NoteId) -> Result<Option<Note>> {
