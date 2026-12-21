@@ -31,10 +31,5 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
-  },
-  "plugins": {
-    "notification": {
-      "icon": "ic_stat_note"
-    }
   }
 }
