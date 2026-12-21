@@ -19,16 +19,15 @@ pub async fn suggest(db: &dyn DBManager, llm: &dyn LLMManager) -> Result<TokenSt
     let notes = db
         .sample_notes(settings.sample_size, settings.sample_window)
         .await?;
-    if notes.is_empty() {
-        return Err(Error::InvalidArgument(
-            "there are no notes to suggest from yet".into(),
-        ));
-    }
     llm.prompt_stream(&prompt(&notes), options(&settings)).await
 }
 
-/// The user prompt: the sampled notes, oldest first, then the request.
+/// The user prompt: the sampled notes, oldest first, then the request. With no
+/// notes yet, it asks for a first one.
 pub fn prompt(notes: &[Note]) -> String {
+    if notes.is_empty() {
+        return "I have no notes yet. Write one short, everyday note for me to start with.".into();
+    }
     let mut out = String::from("My recent notes:\n");
     for note in notes.iter().rev() {
         let text = note.text.trim();
@@ -101,6 +100,13 @@ mod tests {
         assert_eq!(lines[1], format!("- {}…", "x".repeat(MAX_NOTE_CHARS)));
         assert_eq!(lines[2], "- newer line");
         assert!(p.ends_with("Write one new note for me."));
+    }
+
+    #[test]
+    fn prompt_without_notes_asks_for_a_first_one() {
+        let p = prompt(&[]);
+        assert!(p.contains("no notes yet"));
+        assert!(!p.contains("My recent notes"));
     }
 
     #[test]
