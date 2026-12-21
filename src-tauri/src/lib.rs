@@ -46,6 +46,8 @@ pub fn run() {
             let manager: Arc<dyn Manager> = Arc::new(manager);
             notify::start(app.handle(), manager.db());
             app.manage(AppState(manager));
+            #[cfg(target_os = "android")]
+            watch::attach(app.handle());
             #[cfg(desktop)]
             tray::create(app.handle())?;
             Ok(())

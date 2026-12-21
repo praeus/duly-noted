@@ -23,6 +23,11 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
+# Release signing: keys and passwords stay out of the repository
+*.jks
+*.keystore
+keystore.properties
+
 # Tauri / Node
 node_modules/
 src-tauri/gen/schemas/

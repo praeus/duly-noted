@@ -14,6 +14,18 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Release signing, shared by the phone and watch apps (see "Release signing" in
+// README.md). Without the properties file, release builds are unsigned.
+val keystorePropertiesFile = file(
+    System.getenv("DULYNOTED_KEYSTORE_PROPERTIES")?.takeIf { it.isNotBlank() }
+        ?: "${System.getProperty("user.home")}/.android/dulynoted/keystore.properties"
+)
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
 android {
     compileSdk = 37
     namespace = "org.praeus.dulynoted"
@@ -24,6 +36,17 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        if (keystorePropertiesFile.isFile) {
+            create("release") {
+                // A relative storeFile is next to the properties file.
+                storeFile = keystorePropertiesFile.resolveSibling(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,6 +62,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfig = signingConfigs.findByName("release")
             optimization {
                enable = true
             }
