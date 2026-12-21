@@ -54,6 +54,9 @@ fn builder(
         .builder()
         .title(&alert.title)
         .body(&alert.body)
+        // Android: shows the whole text when expanded (without it, the
+        // expanded view is an empty list).
+        .large_body(&alert.body)
 }
 
 #[cfg(desktop)]
