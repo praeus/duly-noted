@@ -98,6 +98,7 @@ export interface ModelPreset {
 
 export type ModelStatus =
   | { state: "pending" }
+  | { state: "not_downloaded" }
   | { state: "downloading"; file: string; downloaded: number; total: number | null }
   | { state: "loading" }
   | { state: "ready" }

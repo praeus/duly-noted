@@ -111,6 +111,22 @@ mod model {
         }
     }
 
+    /// Nothing downloads at start; the first transcription starts it.
+    #[tokio::test]
+    async fn missing_model_downloads_on_first_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = TranscriberConfig::new(dir.path());
+        config.model = ModelFile::new(common::DEAD_URL, "missing.onnx");
+        let t = LocalTranscriptionManager::start(config);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(t.status().await, ModelStatus::NotDownloaded);
+        assert!(matches!(
+            t.transcribe(AudioClip::new(vec![0.0; 1600], 16_000)).await,
+            Err(Error::ModelUnavailable(_))
+        ));
+        assert!(matches!(t.status().await, ModelStatus::Failed { .. }));
+    }
+
     #[tokio::test]
     async fn failed_download_is_reported() {
         let dir = tempfile::tempdir().unwrap();

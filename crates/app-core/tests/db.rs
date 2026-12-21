@@ -40,16 +40,36 @@ async fn import_note_once_per_key() {
     assert_eq!(db.get_note(note.id).await.unwrap(), Some(note.clone()));
 
     // Delivered again: nothing new, even after the note is purged.
-    assert_eq!(db.import_note("watch-1", "from the watch", 1_000).await.unwrap(), None);
+    assert_eq!(
+        db.import_note("watch-1", "from the watch", 1_000)
+            .await
+            .unwrap(),
+        None
+    );
     db.purge_note(note.id).await.unwrap();
-    assert_eq!(db.import_note("watch-1", "from the watch", 1_000).await.unwrap(), None);
+    assert_eq!(
+        db.import_note("watch-1", "from the watch", 1_000)
+            .await
+            .unwrap(),
+        None
+    );
 
-    let other = db.import_note("watch-2", "another", 2_000).await.unwrap().unwrap();
+    let other = db
+        .import_note("watch-2", "another", 2_000)
+        .await
+        .unwrap()
+        .unwrap();
     assert_ne!(other.id, note.id);
 
     let err = db.import_note("watch-3", "  ", 3_000).await.unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)));
-    assert_eq!(db.import_note("watch-3", "now with text", 3_000).await.unwrap().map(|n| n.text), Some("now with text".into()));
+    assert_eq!(
+        db.import_note("watch-3", "now with text", 3_000)
+            .await
+            .unwrap()
+            .map(|n| n.text),
+        Some("now with text".into())
+    );
 }
 
 #[tokio::test]

@@ -45,3 +45,21 @@ export function downloadPercent(status: ModelStatus | null): number | null {
   if (status?.state !== "downloading" || !status.total) return null;
   return Math.floor((100 * status.downloaded) / status.total);
 }
+
+/** A model's state for Settings: whether it is downloaded, the download, or its error. */
+export function modelStatusText(status: ModelStatus | null): string {
+  switch (status?.state) {
+    case undefined:
+      return "";
+    case "not_downloaded":
+      return "Not downloaded";
+    case "downloading": {
+      const percent = downloadPercent(status);
+      return percent === null ? "Downloading" : `Downloading ${percent}%`;
+    }
+    case "failed":
+      return status.error;
+    default:
+      return "Downloaded";
+  }
+}

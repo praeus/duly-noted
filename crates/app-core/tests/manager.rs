@@ -88,6 +88,24 @@ async fn disabled_models_fail_fast() {
     ));
 }
 
+/// Starting with the default models downloads nothing: they wait for first
+/// use.
+#[cfg(all(feature = "llm", feature = "transcription"))]
+#[tokio::test]
+async fn start_downloads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = LocalManager::start(ManagerConfig::new(dir.path()))
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(manager.llm().status().await, ModelStatus::NotDownloaded);
+    assert_eq!(
+        manager.transcription().status().await,
+        ModelStatus::NotDownloaded
+    );
+    assert!(!dir.path().join("models").exists());
+}
+
 #[tokio::test]
 async fn services_follow_the_settings() {
     let dir = tempfile::tempdir().unwrap();

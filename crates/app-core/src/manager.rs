@@ -81,8 +81,9 @@ struct Services {
 
 impl LocalManager {
     /// Open the database and start the model services, configured by `config`
-    /// and the stored settings. Models download and load in the background,
-    /// so this returns as soon as the database is open; use `wait_ready` or
+    /// and the stored settings. Downloaded models load in the background;
+    /// missing ones download on first use, never here. This returns as soon
+    /// as the database is open; use `wait_ready` or
     /// `status` on the sub-managers to follow them. Must be called inside a
     /// tokio runtime.
     pub async fn start(config: ManagerConfig) -> Result<Self> {

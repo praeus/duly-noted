@@ -42,6 +42,25 @@ async fn ready_llm() -> Arc<LocalLLMManager> {
     llm
 }
 
+/// A missing model waits for first use: nothing downloads at start, and the
+/// first request starts the download (which fails here, and says so).
+#[tokio::test]
+async fn missing_model_downloads_on_first_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = LlmConfig::new(dir.path());
+    config.model = ModelFile::new(common::DEAD_URL, "missing.gguf");
+    let llm = LocalLLMManager::start(config);
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(llm.status().await, ModelStatus::NotDownloaded);
+
+    assert!(matches!(
+        llm.prompt("hi", GenerateOptions::default()).await,
+        Err(Error::ModelUnavailable(_))
+    ));
+    assert!(matches!(llm.status().await, ModelStatus::Failed { .. }));
+}
+
 #[tokio::test]
 async fn failed_download_is_reported() {
     let dir = tempfile::tempdir().unwrap();
