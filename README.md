@@ -200,6 +200,8 @@ await invoke("settings_update", { patch: { nudge: { times: ["09:00", "18:00"] } 
 `wear/` is a Wear OS app (Galaxy Watch 4 and later, Wear OS 3+) for taking a
 note by voice: its screen and its tile have one button, New note, which opens
 the watch's speech input (or its keyboard, if it has no speech recognizer).
+A checkmark then means the note was sent, a clock that it is saved on the
+watch until the phone is in reach, and a cross that it could not be saved.
 
 The note reaches the phone over the Wearable Data Layer (Google Play
 services; on a Samsung phone the Galaxy Wearable app provides the link):

@@ -34,4 +34,12 @@ object Outbox {
             false
         }
     }
+
+    /** Whether a phone is connected now, so a queued note goes out at once. */
+    suspend fun phoneConnected(context: Context): Boolean = try {
+        Wearable.getNodeClient(context).connectedNodes.await().isNotEmpty()
+    } catch (e: Exception) {
+        Log.w(TAG, "could not look for the phone", e)
+        false
+    }
 }

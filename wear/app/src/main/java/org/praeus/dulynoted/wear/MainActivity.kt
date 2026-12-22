@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,18 +25,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.ConfirmationDialog
+import androidx.wear.compose.material3.FailureConfirmationDialog
+import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.SuccessConfirmationDialog
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.ui.tooling.preview.WearPreviewDevices
 import androidx.wear.input.RemoteInputIntentHelper
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.praeus.dulynoted.R
 import org.praeus.dulynoted.wear.theme.DulyNotedTheme
@@ -59,7 +66,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Status { Idle, Noted, NotSaved }
+/** The confirmation on screen, if any. */
+private enum class Status {
+    Idle,
+
+    /** Queued, and the phone is connected to take it. */
+    Saved,
+
+    /** Queued on the watch until the phone is in reach. */
+    Waiting,
+    NotSaved,
+}
+
+/** How long a confirmation stays on screen. */
+private const val CONFIRMATION_MS = 1500L
 
 private const val REMOTE_INPUT_KEY = "note"
 
@@ -67,14 +87,19 @@ private const val REMOTE_INPUT_KEY = "note"
 fun NewNoteScreen(dictateNow: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     var status by remember { mutableStateOf(Status.Idle) }
 
     fun send(text: String?) {
         if (text.isNullOrBlank()) return
         scope.launch {
-            status = if (Outbox.createNote(context, text)) Status.Noted else Status.NotSaved
-            delay(1500)
-            status = Status.Idle
+            val saved = Outbox.createNote(context, text)
+            status = when {
+                !saved -> Status.NotSaved
+                Outbox.phoneConnected(context) -> Status.Saved
+                else -> Status.Waiting
+            }
+            haptics.performHapticFeedback(if (saved) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
         }
     }
 
@@ -114,7 +139,7 @@ fun NewNoteScreen(dictateNow: Boolean = false) {
         }
     }
 
-    NewNoteContent(status = status, onClick = ::dictate)
+    NewNoteContent(status = status, onClick = ::dictate, onConfirmed = { status = Status.Idle })
 }
 
 private fun keyboardIntent(label: String): Intent {
@@ -125,7 +150,7 @@ private fun keyboardIntent(label: String): Intent {
 }
 
 @Composable
-private fun NewNoteContent(status: Status, onClick: () -> Unit) {
+private fun NewNoteContent(status: Status, onClick: () -> Unit, onConfirmed: () -> Unit) {
     DulyNotedTheme {
         AppScaffold {
             ScreenScaffold {
@@ -135,23 +160,40 @@ private fun NewNoteContent(status: Status, onClick: () -> Unit) {
                 ) {
                     Button(
                         onClick = onClick,
-                        enabled = status == Status.Idle,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = stringResource(
-                                when (status) {
-                                    Status.Idle -> R.string.new_note
-                                    Status.Noted -> R.string.noted
-                                    Status.NotSaved -> R.string.not_saved
-                                }
-                            ),
+                            text = stringResource(R.string.new_note),
                             modifier = Modifier.fillMaxWidth(),
                             textAlign = TextAlign.Center,
                         )
                     }
                 }
             }
+            SuccessConfirmationDialog(
+                visible = status == Status.Saved,
+                onDismissRequest = onConfirmed,
+                curvedText = null,
+                durationMillis = CONFIRMATION_MS,
+            )
+            ConfirmationDialog(
+                visible = status == Status.Waiting,
+                onDismissRequest = onConfirmed,
+                curvedText = null,
+                durationMillis = CONFIRMATION_MS,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_waiting),
+                    contentDescription = stringResource(R.string.waiting),
+                    modifier = Modifier.size(64.dp),
+                )
+            }
+            FailureConfirmationDialog(
+                visible = status == Status.NotSaved,
+                onDismissRequest = onConfirmed,
+                curvedText = null,
+                durationMillis = CONFIRMATION_MS,
+            )
         }
     }
 }
@@ -159,5 +201,5 @@ private fun NewNoteContent(status: Status, onClick: () -> Unit) {
 @WearPreviewDevices
 @Composable
 fun NewNotePreview() {
-    NewNoteContent(status = Status.Idle, onClick = {})
+    NewNoteContent(status = Status.Idle, onClick = {}, onConfirmed = {})
 }
