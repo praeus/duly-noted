@@ -2,6 +2,7 @@
 // Times are Unix milliseconds.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type NoteId = number;
 export type ReminderId = number;
@@ -182,4 +183,13 @@ export async function transcribe(pcm: Uint8Array): Promise<string> {
     headers: { "sample-rate": "16000" },
   });
   return transcript.text;
+}
+
+/**
+ * Call `onChange` when notes change outside the UI (a note from the watch, see
+ * src-tauri/src/watch.rs). Returns a function that stops listening.
+ */
+export function onNotesChanged(onChange: () => void): () => void {
+  const unlisten = listen("notes-changed", onChange);
+  return () => void unlisten.then((stop) => stop());
 }

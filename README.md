@@ -200,6 +200,8 @@ await invoke("settings_update", { patch: { nudge: { times: ["09:00", "18:00"] } 
 `wear/` is a Wear OS app (Galaxy Watch 4 and later, Wear OS 3+) for taking a
 note by voice: its screen and its tile have one button, New note, which opens
 the watch's speech input (or its keyboard, if it has no speech recognizer).
+A checkmark then means the note was sent, a clock that it is saved on the
+watch until the phone is in reach, and a cross that it could not be saved.
 
 The note reaches the phone over the Wearable Data Layer (Google Play
 services; on a Samsung phone the Galaxy Wearable app provides the link):
@@ -210,7 +212,8 @@ services; on a Samsung phone the Galaxy Wearable app provides the link):
 2. On the phone, `WatchListenerService` receives it, even when the app is
    closed, and passes it through `WatchBridge.importItem` (JNI) to
    `src-tauri/src/watch.rs`, which stores it with `DBManager::import_note`.
-   The uuid makes a note delivered twice count once.
+   The uuid makes a note delivered twice count once. If the app is open, a
+   `notes-changed` event makes its list reload.
 3. The service then deletes the item, which removes it from the watch.
    Items it could not store stay, and are retried when the app next starts.
 
@@ -219,7 +222,8 @@ Both apps declare a capability (`dulynoted_phone`, `dulynoted_watch` in
 
 The Data Layer only links apps with the same application id and signing key:
 both are `org.praeus.dulynoted`, and debug builds on one machine share
-`~/.android/debug.keystore`. Release builds must be signed with one key.
+`~/.android/debug.keystore`. Release builds share the
+key described in [Release signing](#release-signing).
 
 Build and install it with Android Studio (open `wear/`) or:
 
@@ -263,6 +267,37 @@ In VS Code, the Run and Debug view has `Desktop (tauri dev)` and
 (`cppvsdbg` on Windows, CodeLLDB elsewhere), which starts the Vite dev server
 first. Tasks (Terminal > Run Task) start
 the emulator and build a debug APK.
+
+### Release signing
+
+The phone and watch release builds are signed with one key, read from
+`%USERPROFILE%\.android\dulynoted\keystore.properties` (`~/.android/dulynoted/`
+elsewhere), or from the file named by `DULYNOTED_KEYSTORE_PROPERTIES`:
+
+```
+storeFile=dulynoted.jks
+storePassword=...
+keyAlias=dulynoted
+keyPassword=...
+```
+
+A relative `storeFile` is next to the properties file. Without the file,
+release builds still work but are unsigned, and cannot be installed.
+
+**Back up the whole `dulynoted` folder** (key and password) somewhere safe and
+private. Android only accepts an update signed with the same key, so if it is
+lost, neither the phone nor the watch app can be updated: they would have to
+be uninstalled, which deletes their data. Never commit it.
+
+For the same reason a release build does not install over a debug build, and
+the watch only links to a phone app signed the same way: move both to release
+builds together.
+
+```
+bun run tauri android build --target aarch64 --apk
+cd wear && ./gradlew assembleRelease
+apksigner verify --print-certs <apk>        # in the SDK's build-tools; compare the SHA-256
+```
 
 ## Tests
 

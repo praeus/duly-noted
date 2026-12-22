@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { useCommitOnLeave } from "../../hooks/useCommitOnLeave";
 
 /**
- * A number setting, saved on Enter or when it loses focus. A value out of
- * range goes back to the saved one. With `emptyLabel`, the field may be left
- * empty (saved as null) and shows that label as its placeholder.
+ * A number setting, saved on Enter, when it loses focus or when its panel
+ * closes. A value out of range goes back to the saved one. With `emptyLabel`,
+ * the field may be left empty (saved as null) and shows that label as its
+ * placeholder.
  */
 export function NumberField({
   id,
@@ -42,6 +44,7 @@ export function NumberField({
     }
     if (n !== value) onChange(n);
   };
+  useCommitOnLeave(commit);
 
   return (
     <div className="setting">

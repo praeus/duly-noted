@@ -3,15 +3,17 @@
 //! Arguments arrive camelCased from JavaScript (`invoke("reminder_add",
 //! { noteId, remindAt })`); errors are `{ kind, message }` objects.
 
+use std::borrow::Cow;
+
 use app_core::{
     suggest, AudioClip, Error, GenerateOptions, ModelPreset, ModelStatus, Note, NoteHit, NoteId,
     NoteQuery, Page, Reminder, ReminderId, Repeat, Settings, TokenStream, Transcript,
     MODEL_PRESETS,
 };
 use futures::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, InvokeBody};
 use tauri::State;
 
 use crate::notify::Notifier;
@@ -335,11 +337,7 @@ pub async fn transcribe_pcm16(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Transcript> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err(Error::InvalidArgument(
-            "send the samples as a raw byte body".into(),
-        ));
-    };
+    let bytes = body_bytes(request.body())?;
     let sample_rate = request
         .headers()
         .get("sample-rate")
@@ -357,8 +355,37 @@ pub async fn transcribe_pcm16(
         .await
 }
 
+/// The bytes of a request body. On Android, Tauri cannot send a raw body: a
+/// `Uint8Array` arrives as a JSON array of numbers instead.
+fn body_bytes(body: &InvokeBody) -> Result<Cow<'_, [u8]>> {
+    match body {
+        InvokeBody::Raw(bytes) => Ok(Cow::Borrowed(bytes)),
+        InvokeBody::Json(json) => Vec::<u8>::deserialize(json)
+            .map(Cow::Owned)
+            .map_err(|_| Error::InvalidArgument("send the samples as bytes".into())),
+    }
+}
+
 /// Transcribe the bytes of a WAV file.
 #[tauri::command]
 pub async fn transcribe_wav(state: State<'_, AppState>, wav: Vec<u8>) -> Result<Transcript> {
     state.0.transcription().transcribe_wav(wav).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn body_bytes_takes_raw_and_json_bytes() {
+        let raw = InvokeBody::Raw(vec![0, 127, 255]);
+        assert_eq!(*body_bytes(&raw).unwrap(), [0, 127, 255]);
+        // What Android sends for a Uint8Array.
+        let array = InvokeBody::Json(json!([0, 127, 255]));
+        assert_eq!(*body_bytes(&array).unwrap(), [0, 127, 255]);
+        for bad in [json!([256]), json!([-1]), json!({"pcm": [1]}), json!("AAA="), json!(null)] {
+            assert!(body_bytes(&InvokeBody::Json(bad.clone())).is_err(), "{bad}");
+        }
+    }
 }

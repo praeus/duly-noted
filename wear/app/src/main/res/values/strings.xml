@@ -1,8 +1,7 @@
 <resources>
     <string name="app_name">Duly Noted</string>
     <string name="new_note">New note</string>
-    <string name="noted">Noted</string>
-    <string name="not_saved">Not saved</string>
+    <string name="waiting">Saved, waiting for the phone</string>
     <string name="tile_label">New note</string>
     <string name="tile_description">Dictate a note</string>
 </resources>

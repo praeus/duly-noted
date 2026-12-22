@@ -48,16 +48,38 @@ pub async fn apply(db: &dyn DBManager, key: &str, json: &str) -> Result<Outcome,
 }
 
 #[cfg(target_os = "android")]
+pub use android::attach;
+
+#[cfg(target_os = "android")]
 mod android {
     use std::path::PathBuf;
-    use std::sync::OnceLock;
+    use std::sync::{Arc, OnceLock, RwLock};
 
-    use app_core::{LocalDBManager, ManagerConfig};
+    use app_core::{DBManager, LocalDBManager, ManagerConfig};
     use jni::objects::{JClass, JString};
     use jni::sys::jint;
     use jni::JNIEnv;
+    use tauri::{AppHandle, Emitter, Manager};
 
     use super::{apply, Outcome};
+    use crate::{notify::Notifier, AppState};
+
+    /// The event the UI reloads its note list on (`ui/src/lib/api.ts`).
+    const NOTES_CHANGED: &str = "notes-changed";
+
+    /// The Tauri app, while this process runs one. The listener service may
+    /// have started the process without it.
+    static APP: RwLock<Option<AppHandle>> = RwLock::new(None);
+
+    /// Let imports use the running app's database and tell it about new
+    /// notes. Call from setup, once [`AppState`] is managed.
+    pub fn attach(app: &AppHandle) {
+        *APP.write().unwrap_or_else(|e| e.into_inner()) = Some(app.clone());
+    }
+
+    fn running_app() -> Option<AppHandle> {
+        APP.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 
     /// Runs the database calls; the listener service may run without the
     /// Tauri app, so this does not rely on Tauri's runtime.
@@ -71,17 +93,41 @@ mod android {
         })
     }
 
-    /// The app's database, opened once per process. A second connection
-    /// next to the Tauri app's is safe: the database is in WAL mode and
-    /// writes run in immediate transactions.
+    /// The database when the Tauri app is not running, opened once per
+    /// process. Should the app start later, its own connection next to this
+    /// one is safe: the database is in WAL mode and writes run in immediate
+    /// transactions.
     static DB: tokio::sync::OnceCell<LocalDBManager> = tokio::sync::OnceCell::const_new();
 
     async fn import(data_dir: PathBuf, key: String, json: String) -> Result<Outcome, String> {
+        if let Some(app) = running_app() {
+            let db: Arc<dyn DBManager> = app.state::<AppState>().0.db();
+            return import_into(&*db, &key, &json).await;
+        }
         let db = DB
             .get_or_try_init(|| LocalDBManager::open(ManagerConfig::new(&data_dir).db_path))
             .await
             .map_err(|e| e.to_string())?;
-        apply(db, &key, &json).await.map_err(|e| e.to_string())
+        import_into(db, &key, &json).await
+    }
+
+    async fn import_into(db: &dyn DBManager, key: &str, json: &str) -> Result<Outcome, String> {
+        let outcome = apply(db, key, json).await.map_err(|e| e.to_string())?;
+        if outcome == Outcome::Applied {
+            // Looked up again: the app may have started during the import.
+            if let Some(app) = running_app() {
+                notes_changed(&app);
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// The note is stored by now, so a failure here is only logged.
+    fn notes_changed(app: &AppHandle) {
+        app.state::<Notifier>().changed();
+        if let Err(e) = app.emit(NOTES_CHANGED, ()) {
+            tracing::warn!("could not tell the UI about a watch note: {e}");
+        }
     }
 
     /// `WatchBridge.importItem(dataDir, key, json)`: 1 stored, 0 nothing to do

@@ -1,6 +1,20 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+// Release signing, shared by the phone and watch apps (see "Release signing" in
+// README.md). Without the properties file, release builds are unsigned.
+val keystorePropertiesFile = file(
+    System.getenv("DULYNOTED_KEYSTORE_PROPERTIES")?.takeIf { it.isNotBlank() }
+        ?: "${System.getProperty("user.home")}/.android/dulynoted/keystore.properties"
+)
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -21,8 +35,20 @@ android {
 
     }
 
+    signingConfigs {
+        if (keystorePropertiesFile.isFile) {
+            create("release") {
+                // A relative storeFile is next to the properties file.
+                storeFile = keystorePropertiesFile.resolveSibling(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             optimization {
                 enable = false
             }
