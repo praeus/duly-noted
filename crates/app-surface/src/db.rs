@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::sync::{Changes, SyncReport};
 use crate::{Result, Settings};
 
 pub type NoteId = i64;
@@ -274,4 +275,24 @@ pub trait DBManager: Send + Sync {
     async fn update_settings(&self, patch: Value) -> Result<Settings>;
     /// Forget every stored setting and return the defaults.
     async fn reset_settings(&self) -> Result<Settings>;
+
+    // ----- sync ----------------------------------------------------------
+    // Notes and reminders only; see [`crate::sync`].
+
+    /// This database's id, by which the other device knows it.
+    async fn device_id(&self) -> Result<String>;
+    /// The number of `device`'s last change stored here, to pass to its
+    /// `changes_since`; 0 if it never sent any.
+    async fn sync_cursor(&self, device: &str) -> Result<i64>;
+    /// Start over with `device`: its next sync brings everything.
+    async fn forget_device(&self, device: &str) -> Result<()>;
+    /// Changes made here after number `since`, at most `limit` notes. Brings
+    /// everything if `since` is a number not reached yet, which means this
+    /// database was restored from a backup.
+    async fn changes_since(&self, since: i64, limit: u32) -> Result<Changes>;
+    /// Merge the other device's changes into this database and move its
+    /// cursor on, all or nothing. Reminders come with the notes, so do not
+    /// look for dates in the texts. Fails with `InvalidArgument` if the other
+    /// device's sync version differs.
+    async fn apply_changes(&self, changes: &Changes) -> Result<SyncReport>;
 }

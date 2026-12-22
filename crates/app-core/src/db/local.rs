@@ -8,9 +8,12 @@ use libsql::{params, Connection, Database, Row, TransactionBehavior};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
+use uuid::Uuid;
+
+use app_surface::sync::{Changes, SyncReport};
 
 use super::{
-    DBManager, DeletedFilter, DueReminder, Note, NoteHit, NoteId, NoteQuery, Page, Reminder,
+    sync, DBManager, DeletedFilter, DueReminder, Note, NoteHit, NoteId, NoteQuery, Page, Reminder,
     ReminderId, Repeat, MAX_PAGE_SIZE,
 };
 use crate::{Error, Result, Settings};
@@ -94,6 +97,93 @@ CREATE TABLE note_import (
     imported_at INTEGER NOT NULL
 );
 "#,
+    r#"
+-- Sync with a paired device. Notes and reminders get a guid, the same on both
+-- devices; the integer ids stay local. Triggers number every change to a note
+-- or its reminders, so a device can ask for what is new since a number.
+CREATE TABLE sync_state (
+    one         INTEGER PRIMARY KEY CHECK (one = 1),
+    device_id   TEXT NOT NULL,
+    last_change INTEGER NOT NULL
+);
+INSERT INTO sync_state (one, device_id, last_change)
+VALUES (1, lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
+        || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2)
+        || '-' || hex(randomblob(6))),
+        (SELECT coalesce(max(id), 0) FROM note));
+
+-- The paired device, and the number of its last change stored here.
+CREATE TABLE sync_peer (
+    device_id TEXT PRIMARY KEY NOT NULL,
+    received  INTEGER NOT NULL
+);
+
+ALTER TABLE note ADD COLUMN guid TEXT NOT NULL DEFAULT '';
+-- Edits made to the text by each device: {"<device id>": count}.
+ALTER TABLE note ADD COLUMN text_version TEXT NOT NULL DEFAULT '{}';
+-- Last change to deleted or done; modified_at is for the text.
+ALTER TABLE note ADD COLUMN status_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE note ADD COLUMN change_no INTEGER NOT NULL DEFAULT 0;
+UPDATE note SET status_at = modified_at, change_no = id,
+    guid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
+        || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2)
+        || '-' || hex(randomblob(6)));
+CREATE UNIQUE INDEX note_guid_idx ON note(guid);
+CREATE INDEX note_change_idx ON note(change_no);
+
+ALTER TABLE reminder ADD COLUMN guid TEXT NOT NULL DEFAULT '';
+-- Last change by the user; going off does not count.
+ALTER TABLE reminder ADD COLUMN modified_at INTEGER NOT NULL DEFAULT 0;
+UPDATE reminder SET modified_at = created_at,
+    guid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
+        || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2)
+        || '-' || hex(randomblob(6)));
+CREATE UNIQUE INDEX reminder_guid_idx ON reminder(guid);
+
+-- What was removed for good, so the other device removes it too.
+CREATE TABLE deleted_reminder (
+    guid       TEXT PRIMARY KEY NOT NULL,
+    note_id    INTEGER NOT NULL REFERENCES note(id) ON DELETE CASCADE,
+    deleted_at INTEGER NOT NULL
+);
+CREATE INDEX deleted_reminder_note_idx ON deleted_reminder(note_id);
+CREATE TABLE purged_note (
+    guid         TEXT PRIMARY KEY NOT NULL,
+    purged_at    INTEGER NOT NULL,
+    text_version TEXT NOT NULL,
+    change_no    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX purged_note_change_idx ON purged_note(change_no);
+
+CREATE TRIGGER note_change_insert AFTER INSERT ON note BEGIN
+    UPDATE sync_state SET last_change = last_change + 1;
+    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.id;
+END;
+CREATE TRIGGER note_change_update AFTER UPDATE OF text, text_version, modified_at, status_at ON note BEGIN
+    UPDATE sync_state SET last_change = last_change + 1;
+    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.id;
+END;
+CREATE TRIGGER purged_note_change AFTER INSERT ON purged_note BEGIN
+    UPDATE sync_state SET last_change = last_change + 1;
+    UPDATE purged_note SET change_no = (SELECT last_change FROM sync_state) WHERE guid = new.guid;
+END;
+CREATE TRIGGER reminder_change_insert AFTER INSERT ON reminder BEGIN
+    UPDATE sync_state SET last_change = last_change + 1;
+    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.note_id;
+END;
+CREATE TRIGGER reminder_change_update AFTER UPDATE OF modified_at ON reminder BEGIN
+    UPDATE sync_state SET last_change = last_change + 1;
+    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.note_id;
+END;
+CREATE TRIGGER deleted_reminder_change_insert AFTER INSERT ON deleted_reminder BEGIN
+    UPDATE sync_state SET last_change = last_change + 1;
+    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.note_id;
+END;
+CREATE TRIGGER deleted_reminder_change_update AFTER UPDATE OF deleted_at ON deleted_reminder BEGIN
+    UPDATE sync_state SET last_change = last_change + 1;
+    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.note_id;
+END;
+"#,
 ];
 
 /// A reminder that has not fired, or that repeats.
@@ -108,6 +198,8 @@ const REMINDER_COLUMNS: &str =
     "r.id, r.note_id, r.remind_at, r.notified_at, r.created_at, r.phrase, r.repeat";
 const REMINDER_FIELDS: &str = "id, note_id, remind_at, notified_at, created_at, phrase, repeat";
 const REMINDER_COLUMN_COUNT: i32 = 7;
+/// The JSON path in `text_version` of this device's edits.
+const MY_EDITS: &str = r#"(SELECT '$."' || device_id || '"' FROM sync_state)"#;
 
 /// Local libSQL-backed [`DBManager`].
 ///
@@ -184,6 +276,33 @@ impl LocalDBManager {
 }
 
 impl LocalDBManager {
+    /// Remove the notes matching `condition` for good, leaving a record of
+    /// each for sync.
+    async fn purge(
+        &self,
+        condition: &str,
+        params: impl libsql::params::IntoParams + Clone,
+    ) -> Result<u64> {
+        let conn = self.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        tx.execute(
+            &format!(
+                "INSERT INTO purged_note (guid, purged_at, text_version)
+                 SELECT guid, max({}, status_at), text_version FROM note WHERE {condition}",
+                now_ms()
+            ),
+            params.clone(),
+        )
+        .await?;
+        let purged = tx
+            .execute(&format!("DELETE FROM note WHERE {condition}"), params)
+            .await?;
+        tx.commit().await?;
+        Ok(purged)
+    }
+
     async fn insert_reminder(
         &self,
         note_id: NoteId,
@@ -194,8 +313,9 @@ impl LocalDBManager {
         let result = self
             .reminder_query(
                 &format!(
-                    "INSERT INTO reminder (note_id, remind_at, created_at, phrase, repeat)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO reminder (note_id, remind_at, created_at, modified_at, phrase, repeat,
+                                           guid)
+                     VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6)
                      RETURNING {REMINDER_FIELDS}"
                 ),
                 params![
@@ -203,7 +323,8 @@ impl LocalDBManager {
                     remind_at,
                     now_ms(),
                     phrase,
-                    repeat.map(Repeat::as_str)
+                    repeat.map(Repeat::as_str),
+                    new_guid()
                 ],
             )
             .await;
@@ -251,10 +372,11 @@ impl DBManager for LocalDBManager {
         let now = now_ms();
         self.note_query(
             &format!(
-                "INSERT INTO note (text, created_at, modified_at) VALUES (?1, ?2, ?2)
+                "INSERT INTO note (text, created_at, modified_at, status_at, guid)
+                 VALUES (?1, ?2, ?2, ?2, ?3)
                  RETURNING {NOTE_FIELDS}"
             ),
-            params![text, now],
+            params![text, now, new_guid()],
         )
         .await?
         .ok_or_else(|| Error::Db("insert returned no row".into()))
@@ -276,10 +398,11 @@ impl DBManager for LocalDBManager {
         let mut rows = tx
             .query(
                 &format!(
-                    "INSERT INTO note (text, created_at, modified_at) VALUES (?1, ?2, ?2)
+                    "INSERT INTO note (text, created_at, modified_at, status_at, guid)
+                     VALUES (?1, ?2, ?2, ?2, ?3)
                      RETURNING {NOTE_FIELDS}"
                 ),
-                params![text, created_at],
+                params![text, created_at, new_guid()],
             )
             .await?;
         let note = match rows.next().await? {
@@ -306,10 +429,13 @@ impl DBManager for LocalDBManager {
 
     async fn update_note(&self, id: NoteId, text: &str) -> Result<Note> {
         check_text(text)?;
-        // max() keeps modified_at from going backwards if the clock does.
+        // Always later than the last edit, even if that came from a device
+        // whose clock is ahead.
         self.note_query(
             &format!(
-                "UPDATE note SET text = ?2, modified_at = max(?3, modified_at)
+                "UPDATE note SET text = ?2, modified_at = max(?3, modified_at + 1),
+                     text_version = json_set(text_version, {MY_EDITS},
+                         coalesce(json_extract(text_version, {MY_EDITS}), 0) + 1)
                  WHERE id = ?1 RETURNING {NOTE_FIELDS}"
             ),
             params![id, text, now_ms()],
@@ -320,8 +446,11 @@ impl DBManager for LocalDBManager {
 
     async fn delete_note(&self, id: NoteId) -> Result<Note> {
         self.note_query(
-            &format!("UPDATE note SET deleted = 1 WHERE id = ?1 RETURNING {NOTE_FIELDS}"),
-            [id],
+            &format!(
+                "UPDATE note SET deleted = 1, status_at = max(?2, status_at + 1)
+                 WHERE id = ?1 RETURNING {NOTE_FIELDS}"
+            ),
+            [id, now_ms()],
         )
         .await?
         .ok_or_else(|| note_not_found(id))
@@ -329,8 +458,11 @@ impl DBManager for LocalDBManager {
 
     async fn restore_note(&self, id: NoteId) -> Result<Note> {
         self.note_query(
-            &format!("UPDATE note SET deleted = 0 WHERE id = ?1 RETURNING {NOTE_FIELDS}"),
-            [id],
+            &format!(
+                "UPDATE note SET deleted = 0, status_at = max(?2, status_at + 1)
+                 WHERE id = ?1 RETURNING {NOTE_FIELDS}"
+            ),
+            [id, now_ms()],
         )
         .await?
         .ok_or_else(|| note_not_found(id))
@@ -338,23 +470,22 @@ impl DBManager for LocalDBManager {
 
     async fn set_note_done(&self, id: NoteId, done: bool) -> Result<Note> {
         self.note_query(
-            &format!("UPDATE note SET done = ?2 WHERE id = ?1 RETURNING {NOTE_FIELDS}"),
-            [id, done as i64],
+            &format!(
+                "UPDATE note SET done = ?2, status_at = max(?3, status_at + 1)
+                 WHERE id = ?1 RETURNING {NOTE_FIELDS}"
+            ),
+            [id, done as i64, now_ms()],
         )
         .await?
         .ok_or_else(|| note_not_found(id))
     }
 
     async fn purge_note(&self, id: NoteId) -> Result<bool> {
-        let conn = self.conn.lock().await;
-        Ok(conn.execute("DELETE FROM note WHERE id = ?1", [id]).await? > 0)
+        Ok(self.purge("id = ?1", [id]).await? > 0)
     }
 
     async fn purge_deleted(&self) -> Result<u64> {
-        let conn = self.conn.lock().await;
-        Ok(conn
-            .execute("DELETE FROM note WHERE deleted = 1", ())
-            .await?)
+        self.purge("deleted = 1", ()).await
     }
 
     async fn mark_note_notified(&self, id: NoteId, at: i64) -> Result<Note> {
@@ -525,11 +656,12 @@ impl DBManager for LocalDBManager {
     ) -> Result<Reminder> {
         self.reminder_query(
             &format!(
-                "UPDATE reminder SET remind_at = ?2, notified_at = NULL, phrase = NULL, repeat = ?3
+                "UPDATE reminder SET remind_at = ?2, notified_at = NULL, phrase = NULL, repeat = ?3,
+                     modified_at = max(?4, modified_at + 1)
                  WHERE id = ?1
                  RETURNING {REMINDER_FIELDS}"
             ),
-            params![id, remind_at, repeat.map(Repeat::as_str)],
+            params![id, remind_at, repeat.map(Repeat::as_str), now_ms()],
         )
         .await?
         .ok_or_else(|| reminder_not_found(id))
@@ -537,10 +669,20 @@ impl DBManager for LocalDBManager {
 
     async fn delete_reminder(&self, id: ReminderId) -> Result<bool> {
         let conn = self.conn.lock().await;
-        Ok(conn
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        tx.execute(
+            "INSERT INTO deleted_reminder (guid, note_id, deleted_at)
+             SELECT guid, note_id, max(?2, modified_at) FROM reminder WHERE id = ?1",
+            [id, now_ms()],
+        )
+        .await?;
+        let deleted = tx
             .execute("DELETE FROM reminder WHERE id = ?1", [id])
-            .await?
-            > 0)
+            .await?;
+        tx.commit().await?;
+        Ok(deleted > 0)
     }
 
     async fn due_reminders(&self, now: i64) -> Result<Vec<DueReminder>> {
@@ -669,6 +811,43 @@ impl DBManager for LocalDBManager {
         conn.execute("DELETE FROM setting", ()).await?;
         Ok(Settings::default())
     }
+
+    // ----- sync ----------------------------------------------------------
+
+    async fn device_id(&self) -> Result<String> {
+        let conn = self.conn.lock().await;
+        sync::device_id(&conn).await
+    }
+
+    async fn sync_cursor(&self, device: &str) -> Result<i64> {
+        let conn = self.conn.lock().await;
+        sync::cursor(&conn, device).await
+    }
+
+    async fn forget_device(&self, device: &str) -> Result<()> {
+        let conn = self.conn.lock().await;
+        sync::forget(&conn, device).await
+    }
+
+    async fn changes_since(&self, since: i64, limit: u32) -> Result<Changes> {
+        let conn = self.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .await?;
+        let changes = sync::changes_since(&tx, since, limit).await?;
+        tx.commit().await?;
+        Ok(changes)
+    }
+
+    async fn apply_changes(&self, changes: &Changes) -> Result<SyncReport> {
+        let conn = self.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let report = sync::apply(&tx, changes).await?;
+        tx.commit().await?;
+        Ok(report)
+    }
 }
 
 /// The stored settings. A section that no longer parses (say, written by a
@@ -794,6 +973,10 @@ fn reminder_from_row(row: &Row, at: i32) -> Result<Reminder> {
 
 fn repeat_from(stored: Option<String>) -> Option<Repeat> {
     stored.as_deref().and_then(Repeat::parse)
+}
+
+fn new_guid() -> String {
+    Uuid::new_v4().to_string()
 }
 
 fn now_ms() -> i64 {

@@ -5,6 +5,7 @@
 //! * `LocalTranscriptionManager` (feature `transcription`): sherpa-onnx +
 //!   SenseVoice.
 //! * [`suggest`]: Suggest, a new note from the LLM based on recent ones.
+//! * [`sync`]: how two devices' versions of a note are merged.
 //! * [`LocalManager`] wires them together behind the [`Manager`] trait.
 //!
 //! The surface (traits, types, [`Error`]) is re-exported here, so users of
@@ -19,6 +20,7 @@ pub mod models;
 pub mod notifications;
 pub mod repeat;
 pub mod suggest;
+pub mod sync;
 pub mod text_reminders;
 pub mod transcription;
 

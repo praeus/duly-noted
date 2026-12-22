@@ -40,16 +40,36 @@ async fn import_note_once_per_key() {
     assert_eq!(db.get_note(note.id).await.unwrap(), Some(note.clone()));
 
     // Delivered again: nothing new, even after the note is purged.
-    assert_eq!(db.import_note("watch-1", "from the watch", 1_000).await.unwrap(), None);
+    assert_eq!(
+        db.import_note("watch-1", "from the watch", 1_000)
+            .await
+            .unwrap(),
+        None
+    );
     db.purge_note(note.id).await.unwrap();
-    assert_eq!(db.import_note("watch-1", "from the watch", 1_000).await.unwrap(), None);
+    assert_eq!(
+        db.import_note("watch-1", "from the watch", 1_000)
+            .await
+            .unwrap(),
+        None
+    );
 
-    let other = db.import_note("watch-2", "another", 2_000).await.unwrap().unwrap();
+    let other = db
+        .import_note("watch-2", "another", 2_000)
+        .await
+        .unwrap()
+        .unwrap();
     assert_ne!(other.id, note.id);
 
     let err = db.import_note("watch-3", "  ", 3_000).await.unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)));
-    assert_eq!(db.import_note("watch-3", "now with text", 3_000).await.unwrap().map(|n| n.text), Some("now with text".into()));
+    assert_eq!(
+        db.import_note("watch-3", "now with text", 3_000)
+            .await
+            .unwrap()
+            .map(|n| n.text),
+        Some("now with text".into())
+    );
 }
 
 #[tokio::test]
@@ -374,6 +394,13 @@ async fn databases_from_older_versions_are_upgraded() {
     let found = db.add_reminder_from_text(1, 9, "tomorrow").await.unwrap();
     assert_eq!(found.phrase.as_deref(), Some("tomorrow"));
     assert_eq!(db.add_reminder(1, 5, None).await.unwrap().repeat, None);
+
+    // Notes and reminders from before sync can be synced.
+    let changes = db.changes_since(0, 100).await.unwrap();
+    let old = &changes.notes[0];
+    assert_eq!((old.guid.len(), old.status_at), (36, 1));
+    assert_eq!(old.reminders.len(), 3);
+    assert!(old.reminders.keys().all(|guid| guid.len() == 36));
 }
 
 // ----- reminders -----------------------------------------------------------

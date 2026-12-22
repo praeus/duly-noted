@@ -19,6 +19,7 @@ pub mod llm;
 pub mod manager;
 pub mod settings;
 pub mod status;
+pub mod sync;
 pub mod transcription;
 
 pub use db::{

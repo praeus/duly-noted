@@ -130,6 +130,21 @@ Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
 | `llama-3.2-3b` | 2.0 GB | Recent phones and laptops |
 | `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
 
+**Sync** (notes and reminders, between two devices; the connection itself is
+still to come). `changes_since(number, limit)` returns what changed here,
+`apply_changes` merges it on the other device, and `sync_cursor(device)` is the
+number to ask from next. Across devices, notes and reminders go by `guid`;
+the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
+
+- Text: the later edit wins. If both devices edited it apart, the older text
+  is kept as a new note.
+- Done and deleted (dated by `status_at`): the later change wins, separately
+  from the text. A note edited on one device and deleted on the other is kept.
+- Reminders: each on its own. Going off is not a change, so they go off on
+  both devices.
+- Notes and reminders removed for good leave a record, so they do not come
+  back.
+
 ### LLMManager
 
 `prompt(text, options) -> String` and `prompt_stream(text, options) ->
