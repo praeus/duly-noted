@@ -87,7 +87,7 @@ pub struct LlmSettings {
     pub sample_window: u32,
 }
 
-/// The highest `LlmSettings::temperature`; also its default.
+/// The highest `LlmSettings::temperature`.
 pub const MAX_TEMPERATURE: f32 = 2.0;
 
 impl Default for LlmSettings {
@@ -100,7 +100,7 @@ impl Default for LlmSettings {
                 write one new short note they would find useful: a follow-up, a next step, \
                 or a connection between notes. Reply with the note text only."
                 .into(),
-            temperature: MAX_TEMPERATURE,
+            temperature: 1.0,
             max_tokens: 160,
             top_k: 40,
             top_p: 0.95,

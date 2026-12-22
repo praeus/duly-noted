@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useCommitOnLeave } from "../../hooks/useCommitOnLeave";
 import type { LlmSettings, SettingsPatch } from "../../lib/api";
 import { Panel } from "../Panel";
 import { NumberField } from "./NumberField";
@@ -38,6 +39,7 @@ export function LlmPanel({
     if (text === "") setPrompt(llm.suggest_prompt);
     else if (text !== llm.suggest_prompt) update({ suggest_prompt: text });
   };
+  useCommitOnLeave(savePrompt);
 
   const number = (field: keyof LlmSettings) => (value: number | null) => update({ [field]: value });
 
