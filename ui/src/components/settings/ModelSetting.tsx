@@ -1,27 +1,12 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { listModels, type LlmSettings, type ModelPreset, type ModelStatus } from "../../lib/api";
+import { listModels, type LlmSettings, type ModelPreset } from "../../lib/api";
 import { formatSize } from "../../lib/format";
-import { downloadPercent, useModelStatus } from "../../hooks/useModelStatus";
+import { modelStatusText, useModelStatus } from "../../hooks/useModelStatus";
 import { useToast } from "../Toast";
 
 // Android's file picker gives content URIs, not paths: there, use a URL.
 const canBrowse = !/Android/i.test(navigator.userAgent);
-
-function statusText(status: ModelStatus | null): string {
-  switch (status?.state) {
-    case "downloading": {
-      const percent = downloadPercent(status);
-      return percent === null ? "Downloading" : `Downloading ${percent}%`;
-    }
-    case "loading":
-      return "Loading";
-    case "failed":
-      return status.error;
-    default:
-      return "";
-  }
-}
 
 /**
  * Pick the model behind Suggest: none (stops it and deletes its files), a
@@ -117,7 +102,7 @@ export function ModelSetting({
           <button type="submit">Use</button>
         </form>
       )}
-      {llm.enabled && <small className="status">{statusText(status)}</small>}
+      {llm.enabled && <small className="status">{modelStatusText(status)}</small>}
     </div>
   );
 }

@@ -1,7 +1,8 @@
 //! [`TranscriptionManager`] on sherpa-onnx with the SenseVoice model.
 //!
-//! Same shape as the LLM: a tokio task downloads and loads the model in the
-//! background, then runs queued requests one at a time on the blocking pool.
+//! Same shape as the LLM: a tokio task loads the model in the background,
+//! downloading it on first use, then runs queued requests one at a time on
+//! the blocking pool.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,10 +10,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceModelConfig};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use super::{AudioClip, Transcript, TranscriptionManager};
-use crate::models::{ensure_files, wait_ready};
+use crate::models::{ensure_files, initial_status, wait_ready};
 use crate::{Error, ModelFile, ModelStatus, Result};
 
 const SERVICE: &str = "transcription";
@@ -63,6 +64,8 @@ struct Request {
 pub struct LocalTranscriptionManager {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<ModelStatus>,
+    /// Starts a download that waits for first use.
+    use_now: Arc<Notify>,
     task: tokio::task::AbortHandle,
 }
 
@@ -74,15 +77,22 @@ impl Drop for LocalTranscriptionManager {
 }
 
 impl LocalTranscriptionManager {
-    /// Start the model task: download and load in the background, then serve
+    /// Start the model task: load the model in the background if it is
+    /// downloaded, else wait for first use to download it; then serve
     /// requests. Returns immediately; must be called inside a tokio runtime.
     pub fn start(config: TranscriberConfig) -> Self {
-        let (status_tx, status) = watch::channel(ModelStatus::Pending);
+        let initial = initial_status(
+            &[config.model.clone(), config.tokens.clone()],
+            &config.model_dir,
+        );
+        let (status_tx, status) = watch::channel(initial);
         let (requests, rx) = mpsc::channel(16);
-        let task = tokio::spawn(run(config, status_tx, rx)).abort_handle();
+        let use_now = Arc::new(Notify::new());
+        let task = tokio::spawn(run(config, status_tx, rx, use_now.clone())).abort_handle();
         Self {
             requests,
             status,
+            use_now,
             task,
         }
     }
@@ -95,6 +105,7 @@ impl TranscriptionManager for LocalTranscriptionManager {
     }
 
     async fn wait_ready(&self) -> Result<()> {
+        self.use_now.notify_one();
         wait_ready(self.status.clone(), SERVICE).await
     }
 
@@ -115,7 +126,19 @@ async fn run(
     config: TranscriberConfig,
     status: watch::Sender<ModelStatus>,
     mut requests: mpsc::Receiver<Request>,
+    use_now: Arc<Notify>,
 ) {
+    // Not downloaded: wait for first use.
+    let mut first = None;
+    if *status.borrow() == ModelStatus::NotDownloaded {
+        tokio::select! {
+            request = requests.recv() => match request {
+                Some(request) => first = Some(request),
+                None => return,
+            },
+            _ = use_now.notified() => {}
+        }
+    }
     let recognizer = match load(&config, &status).await {
         Ok(recognizer) => {
             status.send_replace(ModelStatus::Ready);
@@ -129,7 +152,14 @@ async fn run(
             Err(e.to_string())
         }
     };
-    while let Some(Request { clip, reply }) = requests.recv().await {
+    loop {
+        let Request { clip, reply } = match first.take() {
+            Some(request) => request,
+            None => match requests.recv().await {
+                Some(request) => request,
+                None => break,
+            },
+        };
         let result = match &recognizer {
             Ok(recognizer) => {
                 let recognizer = recognizer.clone();

@@ -433,6 +433,16 @@ button.time-step svg {
   overflow-wrap: anywhere;
 }
 
+.setting .label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.setting .label .status {
+  padding: 0;
+}
+
 .segmented {
   display: inline-flex;
   border: 1px solid var(--line);

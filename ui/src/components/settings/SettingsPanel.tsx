@@ -2,6 +2,7 @@ import type { Settings, SettingsPatch, Theme } from "../../lib/api";
 import { ForwardIcon } from "../Icons";
 import { Panel } from "../Panel";
 import { Segmented } from "../Segmented";
+import { modelStatusText, useModelStatus } from "../../hooks/useModelStatus";
 import { ModelSetting } from "./ModelSetting";
 import { NudgeTimes } from "./NudgeTimes";
 
@@ -27,6 +28,12 @@ export function SettingsPanel({
   onBack: () => void;
   onOpenLlm: () => void;
 }) {
+  const transcription = useModelStatus(
+    "transcription_status",
+    settings.transcription.enabled,
+    1000,
+    settings.transcription,
+  );
   return (
     <Panel onBack={onBack}>
       <div className="setting">
@@ -55,7 +62,12 @@ export function SettingsPanel({
       </div>
 
       <div className="setting">
-        <span>Transcription</span>
+        <div className="label">
+          <span>Transcription</span>
+          {settings.transcription.enabled && (
+            <small className="status">{modelStatusText(transcription)}</small>
+          )}
+        </div>
         {/* Off stops transcription and deletes its model files. */}
         <Segmented
           label="Transcription"

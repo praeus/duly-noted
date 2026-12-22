@@ -28,6 +28,26 @@ impl ModelFile {
     }
 }
 
+/// Whether every file is in `dir` already, so using the model needs no
+/// download. A `file://` model is never downloaded, so it counts as present
+/// (loading it reports a missing file).
+pub fn files_present(files: &[ModelFile], dir: &Path) -> bool {
+    files
+        .iter()
+        .all(|f| f.url.starts_with("file://") || dir.join(&f.file_name).is_file())
+}
+
+/// The status a model service starts in: [`ModelStatus::NotDownloaded`] when
+/// files are missing, else [`ModelStatus::Pending`] (it loads right away).
+#[cfg_attr(not(any(feature = "llm", feature = "transcription")), allow(dead_code))]
+pub(crate) fn initial_status(files: &[ModelFile], dir: &Path) -> ModelStatus {
+    if files_present(files, dir) {
+        ModelStatus::Pending
+    } else {
+        ModelStatus::NotDownloaded
+    }
+}
+
 /// Make sure every file is in `dir`, downloading the missing ones, and return
 /// their paths in the same order. Progress is reported through `status`.
 pub async fn ensure_files(

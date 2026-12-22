@@ -1,7 +1,8 @@
 //! [`LLMManager`] on llama.cpp.
 //!
-//! A tokio task owns the model. On start it downloads the GGUF file if it is
-//! missing and loads it, both off the async runtime. Requests are queued on a
+//! A tokio task owns the model. On start it loads the GGUF file if it is
+//! there; if not, it waits for the first request (or `wait_ready`) to
+//! download it, so nothing downloads until the model is used. Requests are queued on a
 //! channel and the task runs them one at a time on the blocking pool, which
 //! keeps the (large) model in memory once and serializes access to it.
 
@@ -17,11 +18,11 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{GenerateOptions, LLMManager, TokenStream};
-use crate::models::{ensure_files, wait_ready};
+use crate::models::{ensure_files, initial_status, wait_ready};
 use crate::{Error, ModelFile, ModelStatus, Result};
 
 const SERVICE: &str = "llm";
@@ -81,6 +82,8 @@ struct Request {
 pub struct LocalLLMManager {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<ModelStatus>,
+    /// Starts a download that waits for first use.
+    use_now: Arc<Notify>,
     task: tokio::task::AbortHandle,
 }
 
@@ -92,15 +95,19 @@ impl Drop for LocalLLMManager {
 }
 
 impl LocalLLMManager {
-    /// Start the model task: download and load in the background, then serve
+    /// Start the model task: load the model in the background if it is
+    /// downloaded, else wait for first use to download it; then serve
     /// requests. Returns immediately; must be called inside a tokio runtime.
     pub fn start(config: LlmConfig) -> Self {
-        let (status_tx, status) = watch::channel(ModelStatus::Pending);
+        let initial = initial_status(std::slice::from_ref(&config.model), &config.model_dir);
+        let (status_tx, status) = watch::channel(initial);
         let (requests, rx) = mpsc::channel(64);
-        let task = tokio::spawn(run(config, status_tx, rx)).abort_handle();
+        let use_now = Arc::new(Notify::new());
+        let task = tokio::spawn(run(config, status_tx, rx, use_now.clone())).abort_handle();
         Self {
             requests,
             status,
+            use_now,
             task,
         }
     }
@@ -113,6 +120,7 @@ impl LLMManager for LocalLLMManager {
     }
 
     async fn wait_ready(&self) -> Result<()> {
+        self.use_now.notify_one();
         wait_ready(self.status.clone(), SERVICE).await
     }
 
@@ -145,7 +153,19 @@ async fn run(
     config: LlmConfig,
     status: watch::Sender<ModelStatus>,
     mut requests: mpsc::Receiver<Request>,
+    use_now: Arc<Notify>,
 ) {
+    // Not downloaded: wait for first use.
+    let mut first = None;
+    if *status.borrow() == ModelStatus::NotDownloaded {
+        tokio::select! {
+            request = requests.recv() => match request {
+                Some(request) => first = Some(request),
+                None => return,
+            },
+            _ = use_now.notified() => {}
+        }
+    }
     let model = match load(&config, &status).await {
         Ok(model) => {
             status.send_replace(ModelStatus::Ready);
@@ -160,7 +180,14 @@ async fn run(
         }
     };
     let config = Arc::new(config);
-    while let Some(request) = requests.recv().await {
+    loop {
+        let request = match first.take() {
+            Some(request) => request,
+            None => match requests.recv().await {
+                Some(request) => request,
+                None => break,
+            },
+        };
         match &model {
             Ok(model) => {
                 let (model, config) = (model.clone(), config.clone());
@@ -184,7 +211,12 @@ async fn run(
 }
 
 async fn load(config: &LlmConfig, status: &watch::Sender<ModelStatus>) -> Result<LlamaModel> {
-    let paths = ensure_files(std::slice::from_ref(&config.model), &config.model_dir, status).await?;
+    let paths = ensure_files(
+        std::slice::from_ref(&config.model),
+        &config.model_dir,
+        status,
+    )
+    .await?;
     status.send_replace(ModelStatus::Loading);
     let path = paths.into_iter().next().unwrap();
     let gpu_layers = config.gpu_layers;

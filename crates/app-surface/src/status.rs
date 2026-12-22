@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub enum ModelStatus {
     /// The background task has not started work yet.
     Pending,
+    /// Model files are missing. They download on first use: the first
+    /// request, or `wait_ready`.
+    NotDownloaded,
     /// Fetching model files. `total` is `None` when the server sends no length.
     Downloading {
         file: String,
@@ -15,7 +18,9 @@ pub enum ModelStatus {
     /// Files are present; the model is being loaded into memory.
     Loading,
     Ready,
-    Failed { error: String },
+    Failed {
+        error: String,
+    },
 }
 
 impl ModelStatus {
