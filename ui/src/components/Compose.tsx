@@ -1,14 +1,25 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createNote, listReminders, suggestNote, transcribe } from "../lib/api";
 import { remindersSet } from "../lib/format";
 import { Recorder } from "../lib/recorder";
 import { useModelTask } from "../hooks/useModelTask";
+import { MicIcon, NewNoteIcon, StopIcon, SuggestIcon } from "./Icons";
 import { useToast } from "./Toast";
 
 /** `addition` after `text`, a blank line between them. */
 function append(text: string, addition: string): string {
   const base = text.trimEnd();
   return base ? `${base}\n\n${addition}` : addition;
+}
+
+/** An action button's content: its label, or on phones its icon. */
+function ActionLabel({ icon, label }: { icon: ReactNode; label: string }) {
+  return (
+    <>
+      {icon}
+      <span>{label}</span>
+    </>
+  );
 }
 
 /** The new-note box with its Suggest, Transcribe and Note buttons. */
@@ -112,7 +123,7 @@ export function Compose({
       />
       <div className="actions">
         <button type="button" disabled={!suggestEnabled || suggestion.busy} onClick={suggest}>
-          {suggestion.progress ?? "Suggest"}
+          {suggestion.progress ?? <ActionLabel icon={<SuggestIcon />} label="Suggest" />}
         </button>
         <button
           type="button"
@@ -120,10 +131,15 @@ export function Compose({
           disabled={!transcriptionEnabled || transcription.busy}
           onClick={toggleRecording}
         >
-          {transcription.progress ?? (recording ? "Stop" : "Transcribe")}
+          {transcription.progress ??
+            (recording ? (
+              <ActionLabel icon={<StopIcon />} label="Stop" />
+            ) : (
+              <ActionLabel icon={<MicIcon />} label="Transcribe" />
+            ))}
         </button>
         <button type="button" className="primary" onClick={save}>
-          Note
+          <ActionLabel icon={<NewNoteIcon />} label="Note" />
         </button>
       </div>
     </section>

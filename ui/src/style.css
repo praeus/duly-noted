@@ -140,6 +140,33 @@ svg {
   margin: 10px 0 20px;
 }
 
+.compose .actions svg {
+  display: none;
+}
+
+/* Phones: icons, so the buttons fit on one line. The labels stay for screen
+   readers. */
+@media (max-width: 600px) {
+  .compose .actions button {
+    justify-content: center;
+    min-width: 64px;
+    min-height: 44px;
+  }
+
+  .compose .actions svg {
+    display: block;
+  }
+
+  .compose .actions span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 #search {
   padding: 8px 14px;
   border-radius: 999px;
