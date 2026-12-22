@@ -24,7 +24,7 @@ tracing.workspace = true
 
 libsql = { version = "0.10", default-features = false, features = ["core"] }
 json-patch = "4"
-uuid = { version = "1", features = ["v4", "v5"] }
+uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 tokio-stream = "0.1"
 

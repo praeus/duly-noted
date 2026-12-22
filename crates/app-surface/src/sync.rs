@@ -18,39 +18,12 @@ use crate::Repeat;
 /// theirs are the same.
 pub const SYNC_VERSION: u32 = 1;
 
-/// Which edits a text includes: how many each device made, by device id.
-/// Comparing two tells an outdated text from one edited on both devices.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct TextVersion(pub BTreeMap<String, u64>);
-
-impl TextVersion {
-    /// Whether every edit in `other` is in this one too.
-    pub fn includes(&self, other: &Self) -> bool {
-        other
-            .0
-            .iter()
-            .all(|(device, n)| self.0.get(device).copied().unwrap_or(0) >= *n)
-    }
-
-    /// The edits of both.
-    pub fn join(&self, other: &Self) -> Self {
-        let mut all = self.0.clone();
-        for (device, n) in &other.0 {
-            let mine = all.entry(device.clone()).or_default();
-            *mine = (*mine).max(*n);
-        }
-        Self(all)
-    }
-}
-
 /// A note with its reminders, as it is on the sending device. Times are Unix
 /// milliseconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SyncNote {
     pub guid: String,
     pub text: String,
-    pub text_version: TextVersion,
     pub created_at: i64,
     /// Last change to the text.
     pub modified_at: i64,
@@ -82,9 +55,6 @@ pub struct SyncReminder {
 pub struct PurgedNote {
     pub guid: String,
     pub purged_at: i64,
-    /// The text that was removed: an edit it does not include brings the
-    /// note back.
-    pub text_version: TextVersion,
 }
 
 /// One device's changes after some number, oldest first.
@@ -107,7 +77,4 @@ pub struct Changes {
 pub struct SyncReport {
     /// Notes added, changed or removed here.
     pub changed: u32,
-    /// Texts edited on both devices whose older version was kept as a
-    /// separate note.
-    pub copies: u32,
 }

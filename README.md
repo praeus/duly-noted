@@ -136,10 +136,9 @@ still to come). `changes_since(number, limit)` returns what changed here,
 number to ask from next. Across devices, notes and reminders go by `guid`;
 the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
 
-- Text: the later edit wins. If both devices edited it apart, the older text
-  is kept as a new note.
+- Text (dated by `modified_at`): the last save wins.
 - Done and deleted (dated by `status_at`): the later change wins, separately
-  from the text. A note edited on one device and deleted on the other is kept.
+  from the text. An edit later than the deletion brings a note back.
 - Reminders: each on its own. Going off is not a change, so they go off on
   both devices.
 - Notes and reminders removed for good leave a record, so they do not come

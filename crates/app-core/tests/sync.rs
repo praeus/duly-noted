@@ -28,9 +28,8 @@ async fn pending(from: &LocalDBManager, to: &LocalDBManager, limit: u32) -> Chan
     from.changes_since(since, limit).await.unwrap()
 }
 
-/// Sync until neither has anything new. Returns how many copies were kept.
-async fn sync(a: &LocalDBManager, b: &LocalDBManager) -> u32 {
-    let mut copies = 0;
+/// Sync until neither has anything new.
+async fn sync(a: &LocalDBManager, b: &LocalDBManager) {
     for _ in 0..200 {
         let to_b = pending(a, b, 3).await;
         let to_a = pending(b, a, 3).await;
@@ -38,10 +37,10 @@ async fn sync(a: &LocalDBManager, b: &LocalDBManager) -> u32 {
             .iter()
             .all(|c| c.notes.is_empty() && c.purged.is_empty())
         {
-            return copies;
+            return;
         }
-        copies += b.apply_changes(&to_b).await.unwrap().copies;
-        copies += a.apply_changes(&to_a).await.unwrap().copies;
+        b.apply_changes(&to_b).await.unwrap();
+        a.apply_changes(&to_a).await.unwrap();
     }
     panic!("the devices keep sending each other changes");
 }
@@ -98,7 +97,7 @@ async fn first_sync_brings_both_sides_together() {
         .await
         .unwrap();
     b.create_note("from b").await.unwrap();
-    assert_eq!(sync(&a, &b).await, 0);
+    sync(&a, &b).await;
 
     assert_eq!(texts(&a).await, ["from a", "from b"]);
     assert_eq!(contents(&a).await, contents(&b).await);
@@ -115,50 +114,19 @@ async fn first_sync_brings_both_sides_together() {
 }
 
 #[tokio::test]
-async fn an_edit_replaces_the_text_it_was_made_from() {
+async fn the_last_save_wins() {
     let (a, b, id, there) = synced_note().await;
-    a.update_note(id, "milk, eggs").await.unwrap();
-    a.update_note(id, "milk, eggs, tea").await.unwrap();
-    assert_eq!(sync(&a, &b).await, 0);
-    b.update_note(there, "milk, tea").await.unwrap();
-    assert_eq!(sync(&a, &b).await, 0);
-    assert_eq!(texts(&a).await, ["milk, tea"]);
-    assert_eq!(contents(&a).await, contents(&b).await);
-}
-
-#[tokio::test]
-async fn editing_while_a_sync_is_under_way_makes_no_copy() {
-    let (a, b, id, there) = synced_note().await;
-    a.update_note(id, "one").await.unwrap();
-    let first = pending(&a, &b, 100).await;
-    a.update_note(id, "two").await.unwrap();
-    b.apply_changes(&first).await.unwrap();
-    b.update_note(there, "one!").await.unwrap();
-    a.update_note(id, "one").await.unwrap();
-    // "one!" was made from "one", and `a` went on to "two" meanwhile: those
-    // are apart. But resending what `b` already built on is not.
-    let report = b.apply_changes(&first).await.unwrap();
-    assert_eq!((report.changed, report.copies), (0, 0));
-    assert_eq!(texts(&b).await, ["one!"]);
-}
-
-#[tokio::test]
-async fn texts_edited_on_both_are_both_kept() {
-    let (a, b, id, there) = synced_note().await;
-    a.update_note(id, "milk from a").await.unwrap();
-    tick().await;
     b.update_note(there, "milk from b").await.unwrap();
+    tick().await;
+    a.update_note(id, "milk from a").await.unwrap();
     sync(&a, &b).await;
-    assert_eq!(texts(&a).await, ["milk from a", "milk from b"]);
+    assert_eq!(texts(&a).await, ["milk from a"]);
     assert_eq!(contents(&a).await, contents(&b).await);
-    // The later edit keeps the note's place.
-    let note = a.get_note(id).await.unwrap().unwrap();
-    assert_eq!(note.text, "milk from b");
-
-    // The same edit on both is no conflict.
-    a.update_note(id, "same").await.unwrap();
-    b.update_note(there, "same").await.unwrap();
-    assert_eq!(sync(&a, &b).await, 0);
+    // Sent again, an old change does nothing.
+    let all = a.changes_since(0, 100).await.unwrap();
+    b.update_note(there, "newer").await.unwrap();
+    assert_eq!(b.apply_changes(&all).await.unwrap().changed, 0);
+    assert_eq!(texts(&b).await, ["newer"]);
 }
 
 #[tokio::test]
@@ -181,8 +149,8 @@ async fn done_survives_an_edit_on_the_other_device() {
 }
 
 #[tokio::test]
-async fn an_edited_note_outlives_its_deletion() {
-    // Deleting before or after the edit, to the trash or for good.
+async fn the_later_of_edit_and_deletion_wins() {
+    // To the trash, or for good.
     for (delete_first, purge) in [(true, false), (false, false), (true, true), (false, true)] {
         let (a, b, id, there) = synced_note().await;
         b.add_reminder(there, 9_000, None).await.unwrap();
@@ -200,11 +168,15 @@ async fn an_edited_note_outlives_its_deletion() {
             tick().await;
             b.update_note(there, "oat milk").await.unwrap();
         }
-        assert_eq!(sync(&a, &b).await, 0);
-        assert_eq!(texts(&a).await, ["oat milk"]);
+        sync(&a, &b).await;
         assert_eq!(contents(&a).await, contents(&b).await);
-        let back = &notes(&a).await[0];
-        assert_eq!(a.reminders_for(back.id).await.unwrap().len(), 1);
+        if delete_first {
+            assert_eq!(texts(&a).await, ["oat milk"]);
+            let back = &notes(&a).await[0];
+            assert_eq!(a.reminders_for(back.id).await.unwrap().len(), 1);
+        } else {
+            assert!(notes(&b).await.is_empty());
+        }
     }
 }
 

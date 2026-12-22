@@ -1,17 +1,14 @@
 //! Reading and applying changes for sync. The rules for combining two
 //! versions of a note are in [`crate::sync`].
 
-use app_surface::sync::{
-    Changes, PurgedNote, SyncNote, SyncReminder, SyncReport, TextVersion, SYNC_VERSION,
-};
+use app_surface::sync::{Changes, PurgedNote, SyncNote, SyncReminder, SyncReport, SYNC_VERSION};
 use libsql::{params, Connection, Row};
 
 use super::{NoteId, Repeat};
 use crate::sync::{merge, survives};
 use crate::{Error, Result};
 
-const NOTE: &str = "id, guid, text, text_version, created_at, modified_at, deleted, done, \
-                    status_at";
+const NOTE: &str = "id, guid, text, created_at, modified_at, deleted, done, status_at";
 
 pub(super) async fn device_id(conn: &Connection) -> Result<String> {
     Ok(state(conn).await?.0)
@@ -100,7 +97,7 @@ pub(super) async fn changes_since(conn: &Connection, since: i64, limit: u32) -> 
     let mut purged = Vec::new();
     let mut rows = conn
         .query(
-            "SELECT guid, purged_at, text_version FROM purged_note
+            "SELECT guid, purged_at FROM purged_note
              WHERE change_no > ?1 AND change_no <= ?2 ORDER BY change_no",
             [since, up_to],
         )
@@ -149,19 +146,10 @@ pub(super) async fn apply(conn: &Connection, changes: &Changes) -> Result<SyncRe
             report.changed += 1;
             continue;
         };
-        let (merged, copy) = merge(&ours, theirs);
+        let merged = merge(&ours, theirs);
         if merged != ours {
             store_note(conn, id, &ours, &merged).await?;
             report.changed += 1;
-        }
-        if let Some(copy) = copy {
-            // The other device may have made (or even removed) it already.
-            if find_note(conn, &copy.guid).await?.is_none()
-                && find_purged(conn, &copy.guid).await?.is_none()
-            {
-                insert_note(conn, &copy).await?;
-                report.copies += 1;
-            }
         }
     }
     for purged in &changes.purged {
@@ -173,13 +161,10 @@ pub(super) async fn apply(conn: &Connection, changes: &Changes) -> Result<SyncRe
             report.changed += 1;
         }
         conn.execute(
-            "INSERT INTO purged_note (guid, purged_at, text_version) VALUES (?1, ?2, ?3)
-             ON CONFLICT(guid) DO NOTHING",
-            params![
-                purged.guid.as_str(),
-                purged.purged_at,
-                serde_json::to_string(&purged.text_version)?
-            ],
+            "INSERT INTO purged_note (guid, purged_at) VALUES (?1, ?2)
+             ON CONFLICT(guid) DO UPDATE SET purged_at = excluded.purged_at
+             WHERE excluded.purged_at > purged_at",
+            params![purged.guid.as_str(), purged.purged_at],
         )
         .await?;
     }
@@ -208,7 +193,7 @@ async fn find_note(conn: &Connection, guid: &str) -> Result<Option<(NoteId, Sync
 async fn find_purged(conn: &Connection, guid: &str) -> Result<Option<PurgedNote>> {
     let mut rows = conn
         .query(
-            "SELECT guid, purged_at, text_version FROM purged_note WHERE guid = ?1",
+            "SELECT guid, purged_at FROM purged_note WHERE guid = ?1",
             [guid],
         )
         .await?;
@@ -254,13 +239,11 @@ async fn load_reminders(conn: &Connection, id: NoteId, note: &mut SyncNote) -> R
 
 async fn insert_note(conn: &Connection, note: &SyncNote) -> Result<()> {
     conn.execute(
-        "INSERT INTO note (guid, text, text_version, created_at, modified_at, deleted, done,
-                           status_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO note (guid, text, created_at, modified_at, deleted, done, status_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             note.guid.as_str(),
             note.text.as_str(),
-            serde_json::to_string(&note.text_version)?,
             note.created_at,
             note.modified_at,
             note.deleted as i64,
@@ -281,13 +264,12 @@ async fn insert_note(conn: &Connection, note: &SyncNote) -> Result<()> {
 /// Bring the stored note `old` to `new`.
 async fn store_note(conn: &Connection, id: NoteId, old: &SyncNote, new: &SyncNote) -> Result<()> {
     conn.execute(
-        "UPDATE note SET text = ?2, text_version = ?3, created_at = ?4, modified_at = ?5,
-                         deleted = ?6, done = ?7, status_at = ?8
+        "UPDATE note SET text = ?2, created_at = ?3, modified_at = ?4, deleted = ?5,
+                         done = ?6, status_at = ?7
          WHERE id = ?1",
         params![
             id,
             new.text.as_str(),
-            serde_json::to_string(&new.text_version)?,
             new.created_at,
             new.modified_at,
             new.deleted as i64,
@@ -364,12 +346,11 @@ fn note_from_row(row: &Row) -> Result<(NoteId, SyncNote)> {
     let note = SyncNote {
         guid: row.get(1)?,
         text: row.get(2)?,
-        text_version: version_from(row.get(3)?)?,
-        created_at: row.get(4)?,
-        modified_at: row.get(5)?,
-        deleted: row.get::<i64>(6)? != 0,
-        done: row.get::<i64>(7)? != 0,
-        status_at: row.get(8)?,
+        created_at: row.get(3)?,
+        modified_at: row.get(4)?,
+        deleted: row.get::<i64>(5)? != 0,
+        done: row.get::<i64>(6)? != 0,
+        status_at: row.get(7)?,
         reminders: Default::default(),
         deleted_reminders: Default::default(),
     };
@@ -380,10 +361,5 @@ fn purged_from_row(row: &Row) -> Result<PurgedNote> {
     Ok(PurgedNote {
         guid: row.get(0)?,
         purged_at: row.get(1)?,
-        text_version: version_from(row.get(2)?)?,
     })
-}
-
-fn version_from(json: String) -> Result<TextVersion> {
-    Ok(serde_json::from_str(&json)?)
 }

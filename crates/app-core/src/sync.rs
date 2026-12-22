@@ -1,108 +1,43 @@
-//! How the two devices' versions of a note become one.
+//! How the two devices' versions of a note become one: the last save wins.
 //!
 //! Both devices merge on their own and must arrive at the same result, so
 //! everything here depends only on the two versions, never on which one is
 //! local, on the clock, or on the order changes arrive in.
 //!
-//! * Text: an edit made with the other text in view replaces it. If both
-//!   were edited apart, the later one wins and the other is kept as a new
-//!   note.
-//! * Done and deleted: the later change wins, whatever happened to the text.
-//!   But a note deleted without having seen an edit is kept, with the edit.
-//! * Reminders: each on its own, the later change (or deletion) wins.
+//! * Text goes by `modified_at`, done and deleted by `status_at`, so an edit
+//!   on one device does not undo "done" on the other.
+//! * An edit later than the deletion brings a note back.
+//! * Reminders: each on its own, by its `modified_at` or deletion time.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 pub use app_surface::sync::*;
-use uuid::Uuid;
 
-/// Merge two versions of the same note. The second result is a new note
-/// holding the text that lost, if both were edited apart.
-pub fn merge(a: &SyncNote, b: &SyncNote) -> (SyncNote, Option<SyncNote>) {
-    let a_has_b = a.text_version.includes(&b.text_version);
-    let b_has_a = b.text_version.includes(&a.text_version);
-    let mut copy = None;
-    let text = if a.text == b.text {
-        if a.modified_at >= b.modified_at {
-            a
-        } else {
-            b
-        }
-    } else if a_has_b != b_has_a {
-        if a_has_b {
-            a
-        } else {
-            b
-        }
-    } else if a.deleted != b.deleted {
-        // Only the text still in use matters.
-        if b.deleted {
-            a
-        } else {
-            b
-        }
+/// Merge two versions of the same note.
+pub fn merge(a: &SyncNote, b: &SyncNote) -> SyncNote {
+    let text = if (a.modified_at, &a.text) >= (b.modified_at, &b.text) {
+        a
     } else {
-        let (winner, loser) = if (a.modified_at, &a.text) >= (b.modified_at, &b.text) {
-            (a, b)
-        } else {
-            (b, a)
-        };
-        if !a.deleted {
-            copy = Some(copy_of(loser));
-        }
-        winner
+        b
     };
-
-    let (status, other) = if status_key(a) >= status_key(b) {
-        (a, b)
-    } else {
-        (b, a)
+    let (deleted, done) = match a.status_at.cmp(&b.status_at) {
+        Ordering::Greater => (a.deleted, a.done),
+        Ordering::Less => (b.deleted, b.done),
+        Ordering::Equal => (a.deleted || b.deleted, a.done || b.done),
     };
-    let (mut deleted, mut done, mut status_at) = (status.deleted, status.done, status.status_at);
-    let unseen_edit =
-        other.text != status.text && !status.text_version.includes(&other.text_version);
-    if deleted && !other.deleted && unseen_edit {
-        deleted = false;
-        done = other.done;
-        // Later than the deletion, so it wins over it from here on.
-        status_at += 1;
-    }
-
+    let status_at = a.status_at.max(b.status_at);
     let (reminders, deleted_reminders) = merge_reminders(a, b);
-    let merged = SyncNote {
+    SyncNote {
         guid: a.guid.clone(),
         text: text.text.clone(),
-        text_version: a.text_version.join(&b.text_version),
         created_at: a.created_at.min(b.created_at),
         modified_at: text.modified_at,
-        deleted,
+        deleted: deleted && text.modified_at <= status_at,
         done,
         status_at,
         reminders,
         deleted_reminders,
-    };
-    (merged, copy)
-}
-
-fn status_key(n: &SyncNote) -> (i64, bool, bool) {
-    (n.status_at, n.deleted, n.done)
-}
-
-/// A new note with the text of `loser`. Its guid comes from the note and the
-/// text, so both devices make the same one.
-fn copy_of(loser: &SyncNote) -> SyncNote {
-    let namespace = Uuid::parse_str(&loser.guid).unwrap_or(Uuid::NAMESPACE_OID);
-    SyncNote {
-        guid: Uuid::new_v5(&namespace, loser.text.as_bytes()).to_string(),
-        text: loser.text.clone(),
-        text_version: Default::default(),
-        created_at: loser.created_at,
-        modified_at: loser.modified_at,
-        deleted: false,
-        done: false,
-        status_at: loser.modified_at,
-        reminders: BTreeMap::new(),
-        deleted_reminders: BTreeMap::new(),
     }
 }
 
@@ -155,9 +90,8 @@ fn change_key(r: &SyncReminder) -> (i64, bool, i64) {
     (r.modified_at, weekly, if weekly { 0 } else { r.remind_at })
 }
 
-/// Whether a note outlives its removal on the other device: its text, or
-/// whether it is done or deleted, changed without the other having seen.
-/// Further changes never undo this, so both devices agree whenever they ask.
+/// Whether a note outlives its removal on the other device, because it was
+/// changed later.
 pub fn survives(note: &SyncNote, purged: &PurgedNote) -> bool {
-    !purged.text_version.includes(&note.text_version) || note.status_at > purged.purged_at
+    note.modified_at.max(note.status_at) > purged.purged_at
 }

@@ -119,8 +119,6 @@ CREATE TABLE sync_peer (
 );
 
 ALTER TABLE note ADD COLUMN guid TEXT NOT NULL DEFAULT '';
--- Edits made to the text by each device: {"<device id>": count}.
-ALTER TABLE note ADD COLUMN text_version TEXT NOT NULL DEFAULT '{}';
 -- Last change to deleted or done; modified_at is for the text.
 ALTER TABLE note ADD COLUMN status_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE note ADD COLUMN change_no INTEGER NOT NULL DEFAULT 0;
@@ -150,7 +148,6 @@ CREATE INDEX deleted_reminder_note_idx ON deleted_reminder(note_id);
 CREATE TABLE purged_note (
     guid         TEXT PRIMARY KEY NOT NULL,
     purged_at    INTEGER NOT NULL,
-    text_version TEXT NOT NULL,
     change_no    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX purged_note_change_idx ON purged_note(change_no);
@@ -159,11 +156,15 @@ CREATE TRIGGER note_change_insert AFTER INSERT ON note BEGIN
     UPDATE sync_state SET last_change = last_change + 1;
     UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.id;
 END;
-CREATE TRIGGER note_change_update AFTER UPDATE OF text, text_version, modified_at, status_at ON note BEGIN
+CREATE TRIGGER note_change_update AFTER UPDATE OF text, modified_at, status_at ON note BEGIN
     UPDATE sync_state SET last_change = last_change + 1;
     UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.id;
 END;
-CREATE TRIGGER purged_note_change AFTER INSERT ON purged_note BEGIN
+CREATE TRIGGER purged_note_change_insert AFTER INSERT ON purged_note BEGIN
+    UPDATE sync_state SET last_change = last_change + 1;
+    UPDATE purged_note SET change_no = (SELECT last_change FROM sync_state) WHERE guid = new.guid;
+END;
+CREATE TRIGGER purged_note_change_update AFTER UPDATE OF purged_at ON purged_note BEGIN
     UPDATE sync_state SET last_change = last_change + 1;
     UPDATE purged_note SET change_no = (SELECT last_change FROM sync_state) WHERE guid = new.guid;
 END;
@@ -198,8 +199,6 @@ const REMINDER_COLUMNS: &str =
     "r.id, r.note_id, r.remind_at, r.notified_at, r.created_at, r.phrase, r.repeat";
 const REMINDER_FIELDS: &str = "id, note_id, remind_at, notified_at, created_at, phrase, repeat";
 const REMINDER_COLUMN_COUNT: i32 = 7;
-/// The JSON path in `text_version` of this device's edits.
-const MY_EDITS: &str = r#"(SELECT '$."' || device_id || '"' FROM sync_state)"#;
 
 /// Local libSQL-backed [`DBManager`].
 ///
@@ -289,8 +288,8 @@ impl LocalDBManager {
             .await?;
         tx.execute(
             &format!(
-                "INSERT INTO purged_note (guid, purged_at, text_version)
-                 SELECT guid, max({}, status_at), text_version FROM note WHERE {condition}",
+                "INSERT INTO purged_note (guid, purged_at)
+                 SELECT guid, max({}, status_at, modified_at) FROM note WHERE {condition}",
                 now_ms()
             ),
             params.clone(),
@@ -433,9 +432,7 @@ impl DBManager for LocalDBManager {
         // whose clock is ahead.
         self.note_query(
             &format!(
-                "UPDATE note SET text = ?2, modified_at = max(?3, modified_at + 1),
-                     text_version = json_set(text_version, {MY_EDITS},
-                         coalesce(json_extract(text_version, {MY_EDITS}), 0) + 1)
+                "UPDATE note SET text = ?2, modified_at = max(?3, modified_at + 1)
                  WHERE id = ?1 RETURNING {NOTE_FIELDS}"
             ),
             params![id, text, now_ms()],
@@ -447,7 +444,7 @@ impl DBManager for LocalDBManager {
     async fn delete_note(&self, id: NoteId) -> Result<Note> {
         self.note_query(
             &format!(
-                "UPDATE note SET deleted = 1, status_at = max(?2, status_at + 1)
+                "UPDATE note SET deleted = 1, status_at = max(?2, status_at + 1, modified_at)
                  WHERE id = ?1 RETURNING {NOTE_FIELDS}"
             ),
             [id, now_ms()],
