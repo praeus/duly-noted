@@ -171,9 +171,10 @@ them.
   change to notes, reminders or settings, and every 15 minutes while running:
   it records what went out since (`scheduled-notifications.json` in the data
   dir), cancels the rest and schedules again. Android 13+ asks for the
-  notification permission at first start. Without the exact alarm permission
-  (Android 14+: Settings > Apps > Alarms & reminders) they may come a few
-  minutes late.
+  notification permission at first start. `USE_EXACT_ALARM` makes them come
+  on time (without it Android 14+ delivers them minutes late). Force-stopping
+  the app clears its alarms until it is opened again (Android does this);
+  swiping it away does not.
 
 ## Tauri commands
 

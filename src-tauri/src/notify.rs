@@ -50,10 +50,19 @@ fn builder(
     app: &AppHandle,
     alert: &Alert,
 ) -> tauri_plugin_notification::NotificationBuilder<tauri::Wry> {
-    app.notification()
+    let builder = app
+        .notification()
         .builder()
         .title(&alert.title)
         .body(&alert.body)
+        // Android: shows the whole text when expanded (without it, the
+        // expanded view is an empty list).
+        .large_body(&alert.body);
+    // Android: the note glyph from res/drawable (the default is a generic
+    // "i"). On desktop an icon is an image path, so leave it out there.
+    #[cfg(mobile)]
+    let builder = builder.icon("ic_stat_note");
+    builder
 }
 
 #[cfg(desktop)]
