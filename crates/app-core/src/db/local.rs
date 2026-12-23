@@ -117,13 +117,21 @@ CREATE TABLE sync_peer (
 );
 
 ALTER TABLE note ADD COLUMN guid TEXT NOT NULL DEFAULT '';
--- Last change to deleted or done; modified_at is for the text.
-ALTER TABLE note ADD COLUMN status_at INTEGER NOT NULL DEFAULT 0;
-UPDATE note SET status_at = modified_at,
+-- modified_at now dates any change by the user, for sync; note_changed_at
+-- dates the text, for sorting. deleted_at replaces the deleted flag.
+ALTER TABLE note ADD COLUMN note_changed_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE note ADD COLUMN deleted_at INTEGER;
+UPDATE note SET note_changed_at = modified_at,
+    deleted_at = iif(deleted, modified_at, NULL),
     guid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
         || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2)
         || '-' || hex(randomblob(6)));
 CREATE UNIQUE INDEX note_guid_idx ON note(guid);
+DROP INDEX IF EXISTS note_modified_idx;
+DROP INDEX IF EXISTS note_notified_idx;
+ALTER TABLE note DROP COLUMN deleted;
+CREATE INDEX note_changed_idx ON note(note_changed_at DESC, id DESC) WHERE deleted_at IS NULL;
+CREATE INDEX note_notified_idx ON note(notified_at) WHERE deleted_at IS NULL;
 
 ALTER TABLE reminder ADD COLUMN guid TEXT NOT NULL DEFAULT '';
 -- Last change by the user, deleting included; going off does not count.
@@ -142,10 +150,11 @@ ALTER TABLE reminder ADD COLUMN deleted_at INTEGER;
 const PENDING: &str = "(r.deleted_at IS NULL AND (r.notified_at IS NULL OR r.repeat IS NOT NULL))";
 
 const NOTE_COLUMNS: &str =
-    "n.id, n.text, n.created_at, n.modified_at, n.notified_at, n.deleted, n.done";
+    "n.id, n.text, n.created_at, n.modified_at, n.note_changed_at, n.notified_at, n.deleted_at, n.done";
 /// `NOTE_COLUMNS` unqualified, for RETURNING.
-const NOTE_FIELDS: &str = "id, text, created_at, modified_at, notified_at, deleted, done";
-const NOTE_COLUMN_COUNT: i32 = 7;
+const NOTE_FIELDS: &str =
+    "id, text, created_at, modified_at, note_changed_at, notified_at, deleted_at, done";
+const NOTE_COLUMN_COUNT: i32 = 8;
 const REMINDER_COLUMNS: &str =
     "r.id, r.note_id, r.remind_at, r.notified_at, r.created_at, r.phrase, r.repeat";
 const REMINDER_FIELDS: &str = "id, note_id, remind_at, notified_at, created_at, phrase, repeat";
@@ -295,7 +304,7 @@ impl DBManager for LocalDBManager {
         let now = now_ms();
         self.note_query(
             &format!(
-                "INSERT INTO note (text, created_at, modified_at, status_at, guid)
+                "INSERT INTO note (text, created_at, modified_at, note_changed_at, guid)
                  VALUES (?1, ?2, ?2, ?2, ?3)
                  RETURNING {NOTE_FIELDS}"
             ),
@@ -321,12 +330,12 @@ impl DBManager for LocalDBManager {
         let mut rows = tx
             .query(
                 &format!(
-                    "INSERT INTO note (text, created_at, modified_at, status_at, guid)
-                     VALUES (?1, ?2, ?2, ?3, ?4)
+                    "INSERT INTO note (text, created_at, modified_at, note_changed_at, guid)
+                     VALUES (?1, ?2, ?3, ?2, ?4)
                      RETURNING {NOTE_FIELDS}"
                 ),
-                // Dated now for sync: it may have been written before the
-                // last one.
+                // Modified now, for sync: it may have been written before
+                // the last one.
                 params![text, created_at, now_ms(), new_guid()],
             )
             .await?;
@@ -354,13 +363,12 @@ impl DBManager for LocalDBManager {
 
     async fn update_note(&self, id: NoteId, text: &str) -> Result<Note> {
         check_text(text)?;
-        // Always later than the last edit, even if that came from a device
-        // whose clock is ahead. A note in the trash stays there: only an edit
-        // on a device that has not seen the deletion undoes it.
+        // Always later than the last change, even if that came from a device
+        // whose clock is ahead.
         self.note_query(
             &format!(
                 "UPDATE note SET text = ?2, modified_at = max(?3, modified_at + 1),
-                     status_at = iif(deleted, max(?3, modified_at + 1, status_at), status_at)
+                     note_changed_at = max(?3, modified_at + 1)
                  WHERE id = ?1 RETURNING {NOTE_FIELDS}"
             ),
             params![id, text, now_ms()],
@@ -372,7 +380,8 @@ impl DBManager for LocalDBManager {
     async fn delete_note(&self, id: NoteId) -> Result<Note> {
         self.note_query(
             &format!(
-                "UPDATE note SET deleted = 1, status_at = max(?2, status_at + 1, modified_at)
+                "UPDATE note SET deleted_at = max(?2, modified_at + 1),
+                     modified_at = max(?2, modified_at + 1)
                  WHERE id = ?1 RETURNING {NOTE_FIELDS}"
             ),
             [id, now_ms()],
@@ -384,7 +393,7 @@ impl DBManager for LocalDBManager {
     async fn restore_note(&self, id: NoteId) -> Result<Note> {
         self.note_query(
             &format!(
-                "UPDATE note SET deleted = 0, status_at = max(?2, status_at + 1)
+                "UPDATE note SET deleted_at = NULL, modified_at = max(?2, modified_at + 1)
                  WHERE id = ?1 RETURNING {NOTE_FIELDS}"
             ),
             [id, now_ms()],
@@ -396,7 +405,7 @@ impl DBManager for LocalDBManager {
     async fn set_note_done(&self, id: NoteId, done: bool) -> Result<Note> {
         self.note_query(
             &format!(
-                "UPDATE note SET done = ?2, status_at = max(?3, status_at + 1)
+                "UPDATE note SET done = ?2, modified_at = max(?3, modified_at + 1)
                  WHERE id = ?1 RETURNING {NOTE_FIELDS}"
             ),
             [id, done as i64, now_ms()],
@@ -413,7 +422,7 @@ impl DBManager for LocalDBManager {
     async fn purge_deleted(&self) -> Result<u64> {
         let conn = self.conn.lock().await;
         Ok(conn
-            .execute("DELETE FROM note WHERE deleted = 1", ())
+            .execute("DELETE FROM note WHERE deleted_at IS NOT NULL", ())
             .await?)
     }
 
@@ -435,7 +444,7 @@ impl DBManager for LocalDBManager {
             .query(
                 &format!(
                     "SELECT {NOTE_COLUMNS} FROM note n {where_}
-                     ORDER BY n.modified_at DESC, n.id DESC LIMIT {limit} OFFSET {}",
+                     ORDER BY n.note_changed_at DESC, n.id DESC LIMIT {limit} OFFSET {}",
                     query.offset
                 ),
                 (),
@@ -470,7 +479,7 @@ impl DBManager for LocalDBManager {
                     "SELECT {NOTE_COLUMNS}, bm25(note_fts) AS score,
                             snippet(note_fts, 0, '[', ']', '…', 16)
                      {from}
-                     ORDER BY score ASC, n.modified_at DESC, n.id DESC
+                     ORDER BY score ASC, n.note_changed_at DESC, n.id DESC
                      LIMIT {limit} OFFSET {}",
                     query.offset
                 ),
@@ -502,8 +511,8 @@ impl DBManager for LocalDBManager {
             .query(
                 &format!(
                     "SELECT * FROM (
-                         SELECT {NOTE_COLUMNS} FROM note n WHERE n.deleted = 0
-                         ORDER BY n.modified_at DESC, n.id DESC LIMIT ?1
+                         SELECT {NOTE_COLUMNS} FROM note n WHERE n.deleted_at IS NULL
+                         ORDER BY n.note_changed_at DESC, n.id DESC LIMIT ?1
                      ) ORDER BY random() LIMIT ?2"
                 ),
                 [window as i64, count as i64],
@@ -513,7 +522,7 @@ impl DBManager for LocalDBManager {
         while let Some(row) = rows.next().await? {
             notes.push(note_from_row(&row, 0)?);
         }
-        notes.sort_by_key(|n| std::cmp::Reverse((n.modified_at, n.id)));
+        notes.sort_by_key(|n| std::cmp::Reverse((n.note_changed_at, n.id)));
         Ok(notes)
     }
 
@@ -521,7 +530,7 @@ impl DBManager for LocalDBManager {
         self.note_query(
             &format!(
                 "SELECT {NOTE_COLUMNS} FROM note n
-                 WHERE n.deleted = 0 AND n.done = 0
+                 WHERE n.deleted_at IS NULL AND n.done = 0
                    AND (n.notified_at IS NULL OR n.notified_at < ?1)
                  ORDER BY random() LIMIT 1"
             ),
@@ -621,7 +630,7 @@ impl DBManager for LocalDBManager {
                     "SELECT {REMINDER_COLUMNS}, {NOTE_COLUMNS}
                      FROM reminder r JOIN note n ON n.id = r.note_id
                      WHERE {PENDING} AND r.remind_at <= ?1
-                       AND n.deleted = 0 AND n.done = 0
+                       AND n.deleted_at IS NULL AND n.done = 0
                      ORDER BY r.remind_at, r.id"
                 ),
                 [now],
@@ -643,7 +652,7 @@ impl DBManager for LocalDBManager {
             .query(
                 &format!(
                     "SELECT min(r.remind_at) FROM reminder r JOIN note n ON n.id = r.note_id
-                     WHERE {PENDING} AND n.deleted = 0 AND n.done = 0"
+                     WHERE {PENDING} AND n.deleted_at IS NULL AND n.done = 0"
                 ),
                 (),
             )
@@ -831,8 +840,8 @@ fn reminder_not_found(id: ReminderId) -> Error {
 /// `AND`), or nothing.
 fn deleted_clause(filter: DeletedFilter, keyword: &str) -> String {
     match filter {
-        DeletedFilter::Exclude => format!("{keyword} n.deleted = 0"),
-        DeletedFilter::Only => format!("{keyword} n.deleted = 1"),
+        DeletedFilter::Exclude => format!("{keyword} n.deleted_at IS NULL"),
+        DeletedFilter::Only => format!("{keyword} n.deleted_at IS NOT NULL"),
         DeletedFilter::Include => String::new(),
     }
 }
@@ -877,9 +886,10 @@ fn note_from_row(row: &Row, at: i32) -> Result<Note> {
         text: row.get(at + 1)?,
         created_at: row.get(at + 2)?,
         modified_at: row.get(at + 3)?,
-        notified_at: row.get(at + 4)?,
-        deleted: row.get::<i64>(at + 5)? != 0,
-        done: row.get::<i64>(at + 6)? != 0,
+        note_changed_at: row.get(at + 4)?,
+        notified_at: row.get(at + 5)?,
+        deleted_at: row.get(at + 6)?,
+        done: row.get::<i64>(at + 7)? != 0,
     })
 }
 

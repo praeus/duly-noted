@@ -85,8 +85,9 @@ mod tests {
             text: text.into(),
             created_at: 0,
             modified_at: 0,
+            note_changed_at: 0,
             notified_at: None,
-            deleted: false,
+            deleted_at: None,
             done: false,
         }
     }

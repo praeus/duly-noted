@@ -38,7 +38,7 @@ pub async fn sync_at<Tz: TimeZone>(
     now: DateTime<Tz>,
 ) -> Result<Vec<Reminder>> {
     let settings = db.get_settings().await?.reminders;
-    if !settings.from_text || note.deleted {
+    if !settings.from_text || note.deleted_at.is_some() {
         return Ok(Vec::new());
     }
     let tz = now.timezone();

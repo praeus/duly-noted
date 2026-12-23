@@ -66,13 +66,14 @@ Three kinds of record, in a schema versioned with `PRAGMA user_version`
 milliseconds.
 
 **Notes** are text blobs with no title: `id`, `text`, `created_at`,
-`modified_at`, `notified_at` (last reminder or nudge about it), a `deleted`
-flag for soft delete, and a `done` flag: a done note stays listed but sends
+`modified_at` (any change by the user, for sync), `note_changed_at` (the text
+only, for sorting and display), `notified_at` (last reminder or nudge about
+it), `deleted_at` for soft delete, and a `done` flag: a done note stays listed but sends
 no reminders or nudges. Ids are never reused.
 
 | | |
 |---|---|
-| Write | `create_note`, `update_note` (bumps `modified_at`), `delete_note` / `restore_note` (the flag), `purge_note`, `purge_deleted` (empty the trash), `set_note_done`, `mark_note_notified` |
+| Write | `create_note`, `update_note` (also bumps `note_changed_at`), `delete_note` / `restore_note` (`deleted_at`), `purge_note`, `purge_deleted` (empty the trash), `set_note_done`, `mark_note_notified` |
 | Read | `get_note`; `list_notes` (newest first) and `search_notes` (FTS5, best match first, with a snippet), both paged by `NoteQuery { deleted: exclude/include/only, offset, limit }` |
 | Notifications | `sample_notes(count, window)`: random notes from the most recent ones, for Suggest; `nudge_candidate(quiet_since)`: a random note not notified about since then |
 
@@ -136,9 +137,8 @@ still to come). `changes_since(time)` returns what changed here,
 time to ask from next. Across devices, notes and reminders go by `guid`;
 the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
 
-- Text (dated by `modified_at`): the last save wins.
-- Done and deleted (dated by `status_at`): the later change wins, separately
-  from the text. An edit later than the deletion brings a note back.
+- A note as a whole: the last save wins, by `modified_at`. Changing the text,
+  marking done, deleting and restoring all set it.
 - Reminders: each on its own. Going off is not a change, so they go off on
   both devices.
 - Deleted reminders stay in the table with a `deleted_at`, so the deletion

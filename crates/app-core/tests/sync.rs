@@ -117,18 +117,13 @@ async fn the_last_save_wins() {
 }
 
 #[tokio::test]
-async fn done_survives_an_edit_on_the_other_device() {
+async fn done_syncs_without_moving_the_note() {
     let (a, b, id, there) = synced_note().await;
-    let before = a.get_note(id).await.unwrap().unwrap().modified_at;
+    let before = b.get_note(there).await.unwrap().unwrap().note_changed_at;
     a.set_note_done(id, true).await.unwrap();
-    assert_eq!(a.get_note(id).await.unwrap().unwrap().modified_at, before);
-    tick().await;
-    b.update_note(there, "oat milk").await.unwrap();
     sync(&a, &b).await;
-    for (db, id) in [(&a, id), (&b, there)] {
-        let note = db.get_note(id).await.unwrap().unwrap();
-        assert_eq!((note.text.as_str(), note.done), ("oat milk", true));
-    }
+    let note = b.get_note(there).await.unwrap().unwrap();
+    assert_eq!((note.done, note.note_changed_at), (true, before));
     tick().await;
     b.set_note_done(there, false).await.unwrap();
     sync(&a, &b).await;
@@ -213,6 +208,7 @@ async fn going_off_is_not_a_change() {
     for r in [&once, &weekly] {
         a.mark_reminder_notified(r.id, start).await.unwrap();
     }
+    a.mark_note_notified(id, start).await.unwrap();
     assert!(pending(&a, &b).await.notes.is_empty());
     // It still goes off on the other device, even after another change.
     a.set_note_done(id, true).await.unwrap();
@@ -255,7 +251,7 @@ async fn a_watch_note_that_arrives_late_is_sent() {
         .unwrap();
     sync(&a, &b).await;
     assert_eq!(texts(&b).await, ["from the watch", "milk"]);
-    assert_eq!(notes(&b).await[1].modified_at, 1_000);
+    assert_eq!(notes(&b).await[1].note_changed_at, 1_000);
 }
 
 /// Random edits on both devices, with syncs that are lost, repeated or

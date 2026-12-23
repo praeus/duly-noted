@@ -81,7 +81,7 @@ function NoteItem({
     <li className={note.done ? "is-done" : undefined} onClick={onOpen}>
       <div className="body">
         <div className="text">{note.text}</div>
-        <time dateTime={new Date(note.modified_at).toISOString()}>{formatDate(note.modified_at)}</time>
+        <time dateTime={new Date(note.note_changed_at).toISOString()}>{formatDate(note.note_changed_at)}</time>
       </div>
       <button type="button" className="icon done" aria-label="Done" aria-pressed={note.done} onClick={toggleDone}>
         <CheckIcon />

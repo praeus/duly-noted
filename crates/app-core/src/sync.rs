@@ -4,39 +4,26 @@
 //! everything here depends only on the two versions, never on which one is
 //! local, on the clock, or on the order changes arrive in.
 //!
-//! * Text goes by `modified_at`, done and deleted by `status_at`, so an edit
-//!   on one device does not undo "done" on the other.
-//! * An edit later than the deletion brings a note back.
-//! * Reminders: each on its own, by its `modified_at`, which deleting changes
-//!   too.
+//! * A note as a whole goes by its `modified_at`, which changing the text,
+//!   marking it done, deleting and restoring all set.
+//! * Reminders go one by one, each by its own `modified_at`.
 
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 pub use app_surface::sync::*;
 
 /// Merge two versions of the same note.
 pub fn merge(a: &SyncNote, b: &SyncNote) -> SyncNote {
-    let text = if (a.modified_at, &a.text) >= (b.modified_at, &b.text) {
+    // The rest only settles changes of the same millisecond.
+    let key = |n: &SyncNote| (n.modified_at, n.deleted_at, n.done, n.note_changed_at);
+    let latest = if (key(a), &a.text) >= (key(b), &b.text) {
         a
     } else {
         b
     };
-    let (deleted, done) = match a.status_at.cmp(&b.status_at) {
-        Ordering::Greater => (a.deleted, a.done),
-        Ordering::Less => (b.deleted, b.done),
-        Ordering::Equal => (a.deleted || b.deleted, a.done || b.done),
-    };
-    let status_at = a.status_at.max(b.status_at);
     SyncNote {
-        guid: a.guid.clone(),
-        text: text.text.clone(),
-        created_at: a.created_at.min(b.created_at),
-        modified_at: text.modified_at,
-        deleted: deleted && text.modified_at <= status_at,
-        done,
-        status_at,
         reminders: merge_reminders(a, b),
+        ..latest.clone()
     }
 }
 

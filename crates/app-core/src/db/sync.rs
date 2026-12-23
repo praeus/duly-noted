@@ -12,7 +12,7 @@ use super::{NoteId, Repeat};
 use crate::sync::merge;
 use crate::{Error, Result};
 
-const NOTE: &str = "id, guid, text, created_at, modified_at, deleted, done, status_at";
+const NOTE: &str = "id, guid, text, created_at, modified_at, deleted_at, note_changed_at, done";
 
 pub(super) async fn device_id(conn: &Connection) -> Result<String> {
     let mut rows = conn.query("SELECT device_id FROM sync_device", ()).await?;
@@ -43,7 +43,7 @@ pub(super) async fn changes_since(conn: &Connection, since: i64, now: i64) -> Re
         .query(
             &format!(
                 "SELECT {NOTE} FROM note n
-                 WHERE modified_at >= ?1 OR status_at >= ?1
+                 WHERE modified_at >= ?1
                     OR EXISTS (SELECT 1 FROM reminder r
                                WHERE r.note_id = n.id AND r.modified_at >= ?1)"
             ),
@@ -146,16 +146,17 @@ async fn load_reminders(conn: &Connection, id: NoteId, note: &mut SyncNote) -> R
 
 async fn insert_note(conn: &Connection, note: &SyncNote) -> Result<()> {
     conn.execute(
-        "INSERT INTO note (guid, text, created_at, modified_at, deleted, done, status_at)
+        "INSERT INTO note (guid, text, created_at, modified_at, deleted_at, note_changed_at,
+                           done)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             note.guid.as_str(),
             note.text.as_str(),
             note.created_at,
             note.modified_at,
-            note.deleted as i64,
-            note.done as i64,
-            note.status_at
+            note.deleted_at,
+            note.note_changed_at,
+            note.done as i64
         ],
     )
     .await?;
@@ -166,17 +167,17 @@ async fn insert_note(conn: &Connection, note: &SyncNote) -> Result<()> {
 /// Bring the stored note `old` to `new`.
 async fn store_note(conn: &Connection, id: NoteId, old: &SyncNote, new: &SyncNote) -> Result<()> {
     conn.execute(
-        "UPDATE note SET text = ?2, created_at = ?3, modified_at = ?4, deleted = ?5,
-                         done = ?6, status_at = ?7
+        "UPDATE note SET text = ?2, created_at = ?3, modified_at = ?4,
+                         deleted_at = ?5, note_changed_at = ?6, done = ?7
          WHERE id = ?1",
         params![
             id,
             new.text.as_str(),
             new.created_at,
             new.modified_at,
-            new.deleted as i64,
-            new.done as i64,
-            new.status_at
+            new.deleted_at,
+            new.note_changed_at,
+            new.done as i64
         ],
     )
     .await?;
@@ -226,9 +227,9 @@ fn note_from_row(row: &Row) -> Result<(NoteId, SyncNote)> {
         text: row.get(2)?,
         created_at: row.get(3)?,
         modified_at: row.get(4)?,
-        deleted: row.get::<i64>(5)? != 0,
-        done: row.get::<i64>(6)? != 0,
-        status_at: row.get(7)?,
+        deleted_at: row.get(5)?,
+        note_changed_at: row.get(6)?,
+        done: row.get::<i64>(7)? != 0,
         reminders: BTreeMap::new(),
     };
     Ok((row.get(0)?, note))

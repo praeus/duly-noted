@@ -28,12 +28,12 @@ pub struct SyncNote {
     pub guid: String,
     pub text: String,
     pub created_at: i64,
-    /// Last change to the text.
+    /// Last change of any kind by the user: the later one wins.
     pub modified_at: i64,
-    pub deleted: bool,
+    pub deleted_at: Option<i64>,
+    /// Last change to the text, for sorting. Plays no part in the merge.
+    pub note_changed_at: i64,
     pub done: bool,
-    /// Last change to `deleted` or `done`.
-    pub status_at: i64,
     /// By guid, deleted ones included.
     pub reminders: BTreeMap<String, SyncReminder>,
 }

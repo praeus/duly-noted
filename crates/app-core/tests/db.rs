@@ -36,7 +36,7 @@ async fn import_note_once_per_key() {
         .unwrap()
         .expect("first import stores the note");
     assert_eq!(note.text, "from the watch");
-    assert_eq!((note.created_at, note.modified_at), (1_000, 1_000));
+    assert_eq!((note.created_at, note.note_changed_at), (1_000, 1_000));
     assert_eq!(db.get_note(note.id).await.unwrap(), Some(note.clone()));
 
     // Delivered again: nothing new, even after the note is purged.
@@ -79,7 +79,7 @@ async fn create_get_update() {
     assert_eq!(note.text, "buy milk");
     assert_eq!(note.created_at, note.modified_at);
     assert_eq!(note.notified_at, None);
-    assert!(!note.deleted);
+    assert!(note.deleted_at.is_none());
     assert_eq!(db.get_note(note.id).await.unwrap(), Some(note.clone()));
 
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
@@ -87,6 +87,7 @@ async fn create_get_update() {
     assert_eq!(updated.text, "buy oat milk");
     assert_eq!(updated.created_at, note.created_at);
     assert!(updated.modified_at > note.modified_at);
+    assert_eq!(updated.note_changed_at, updated.modified_at);
 }
 
 #[tokio::test]
@@ -122,7 +123,7 @@ async fn missing_notes_are_not_found() {
 async fn soft_delete_restore_and_purge() {
     let (db, ids) = db_with_notes(&["one", "two", "three"]).await;
     let deleted = db.delete_note(ids[1]).await.unwrap();
-    assert!(deleted.deleted);
+    assert_eq!(deleted.deleted_at, Some(deleted.modified_at));
 
     let visible = db.list_notes(&NoteQuery::new()).await.unwrap();
     assert_eq!(texts(&visible.items), ["three", "one"]);
@@ -137,7 +138,9 @@ async fn soft_delete_restore_and_purge() {
         .unwrap();
     assert_eq!(all.total, 3);
 
-    assert!(!db.restore_note(ids[1]).await.unwrap().deleted);
+    let restored = db.restore_note(ids[1]).await.unwrap();
+    assert_eq!(restored.deleted_at, None);
+    assert!(restored.modified_at > deleted.modified_at);
     assert_eq!(db.list_notes(&NoteQuery::new()).await.unwrap().total, 3);
 
     db.delete_note(ids[0]).await.unwrap();
@@ -288,7 +291,7 @@ async fn sample_comes_from_recent_notes() {
         for note in &sample {
             assert!(["3", "4", "5"].contains(&note.text.as_str()), "{note:?}");
         }
-        assert!(sample[0].modified_at >= sample[1].modified_at);
+        assert!(sample[0].note_changed_at >= sample[1].note_changed_at);
     }
     assert_eq!(db.sample_notes(10, 100).await.unwrap().len(), 5);
     assert!(db.sample_notes(0, 10).await.unwrap().is_empty());
@@ -331,7 +334,11 @@ async fn done_notes_stay_listed_but_stop_notifying() {
     let before = db.get_note(ids[0]).await.unwrap().unwrap();
     let done = db.set_note_done(ids[0], true).await.unwrap();
     assert!(done.done);
-    assert_eq!(done.modified_at, before.modified_at);
+    assert!(done.modified_at > before.modified_at);
+    assert_eq!(done.note_changed_at, before.note_changed_at);
+    // It keeps its place in the list.
+    let listed = db.list_notes(&NoteQuery::new()).await.unwrap().items;
+    assert_eq!(texts(&listed), ["garden", "dentist"]);
     assert_eq!(db.list_notes(&NoteQuery::new()).await.unwrap().total, 2);
     assert_eq!(
         db.search_notes("dentist", &NoteQuery::new())
@@ -378,6 +385,8 @@ async fn databases_from_older_versions_are_upgraded() {
                  created_at INTEGER NOT NULL);
              CREATE INDEX reminder_pending_idx ON reminder(remind_at) WHERE notified_at IS NULL;
              INSERT INTO note (text, created_at, modified_at) VALUES ('old note', 1, 1);
+             INSERT INTO note (text, created_at, modified_at, deleted)
+                 VALUES ('old trash', 1, 2, 1);
              INSERT INTO reminder (note_id, remind_at, created_at) VALUES (1, 5, 1);
              PRAGMA user_version = 1;",
         )
@@ -397,8 +406,10 @@ async fn databases_from_older_versions_are_upgraded() {
 
     // Notes and reminders from before sync can be synced.
     let changes = db.changes_since(0).await.unwrap();
+    assert_eq!(changes.notes[1].deleted_at, Some(2));
+    assert_eq!(db.list_notes(&NoteQuery::new()).await.unwrap().total, 1);
     let old = &changes.notes[0];
-    assert_eq!((old.guid.len(), old.status_at), (36, 1));
+    assert_eq!((old.guid.len(), old.note_changed_at), (36, 1));
     assert_eq!(old.reminders.len(), 3);
     assert!(old.reminders.keys().all(|guid| guid.len() == 36));
 }

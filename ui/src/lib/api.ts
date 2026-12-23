@@ -12,8 +12,10 @@ export interface Note {
   text: string;
   created_at: number;
   modified_at: number;
+  /** Last change to the text: what lists sort by and show. */
+  note_changed_at: number;
   notified_at: number | null;
-  deleted: boolean;
+  deleted_at: number | null;
   done: boolean;
 }
 
