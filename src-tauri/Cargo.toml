@@ -39,3 +39,4 @@ time = "0.3"
 [target.'cfg(target_os = "android")'.dependencies]
 # The JNI function the watch listener service calls (src/watch.rs).
 jni = "0.21"
+iroh-trial = { path = "../crates/iroh-trial" }

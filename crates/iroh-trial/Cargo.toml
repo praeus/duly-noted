@@ -1,0 +1,14 @@
+[package]
+name = "iroh-trial"
+description = "Trial: does iroh build and connect on Android?"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring"] }
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

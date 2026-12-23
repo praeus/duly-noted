@@ -48,6 +48,17 @@ pub fn run() {
             app.manage(AppState(manager));
             #[cfg(target_os = "android")]
             watch::attach(app.handle());
+            // Trial only: `examples/ping.rs` in crates/iroh-trial connects to it.
+            #[cfg(target_os = "android")]
+            tauri::async_runtime::spawn(async {
+                match iroh_trial::serve().await {
+                    Ok(router) => {
+                        std::future::pending::<()>().await;
+                        drop(router);
+                    }
+                    Err(e) => tracing::error!("iroh trial: {e}"),
+                }
+            });
             #[cfg(desktop)]
             tray::create(app.handle())?;
             Ok(())
