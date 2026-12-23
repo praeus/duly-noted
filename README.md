@@ -66,13 +66,14 @@ Three kinds of record, in a schema versioned with `PRAGMA user_version`
 milliseconds.
 
 **Notes** are text blobs with no title: `id`, `text`, `created_at`,
-`modified_at`, `notified_at` (last reminder or nudge about it), a `deleted`
-flag for soft delete, and a `done` flag: a done note stays listed but sends
+`modified_at` (any change by the user, for sync), `note_changed_at` (the text
+only, for sorting and display), `notified_at` (last reminder or nudge about
+it), `deleted_at` for soft delete, and a `done` flag: a done note stays listed but sends
 no reminders or nudges. Ids are never reused.
 
 | | |
 |---|---|
-| Write | `create_note`, `update_note` (bumps `modified_at`), `delete_note` / `restore_note` (the flag), `purge_note`, `purge_deleted` (empty the trash), `set_note_done`, `mark_note_notified` |
+| Write | `create_note`, `update_note` (also bumps `note_changed_at`), `delete_note` / `restore_note` (`deleted_at`), `purge_note`, `purge_deleted` (empty the trash), `set_note_done`, `mark_note_notified` |
 | Read | `get_note`; `list_notes` (newest first) and `search_notes` (FTS5, best match first, with a snippet), both paged by `NoteQuery { deleted: exclude/include/only, offset, limit }` |
 | Notifications | `sample_notes(count, window)`: random notes from the most recent ones, for Suggest; `nudge_candidate(quiet_since)`: a random note not notified about since then |
 
@@ -103,10 +104,11 @@ field, stored one row per section:
 | Section | Fields |
 |---|---|
 | `appearance` | `theme` (`system`, `light`, `dark`) |
-| `llm` | `enabled`, `model` (a preset id or `custom`), `custom_model` (GGUF URL or absolute path), `suggest_prompt`, `temperature`, `max_tokens`, `sample_size`, `sample_window` |
+| `llm` | `enabled`, `model` (a preset id or `custom`), `custom_model` (GGUF URL or absolute path), `temperature`, `max_tokens`, `sample_size`, `sample_window` |
 | `transcription` | `enabled`, `language` (`auto`, `en`, `zh`, `ja`, `ko`, `yue`), `use_itn` |
 | `nudge` | `enabled`, `times` (`["HH:MM", ...]`, local), `quiet_hours` |
 | `reminders` | `from_text` (add reminders for dates written in notes), `default_time` (`"HH:MM"`, for a date without a time) |
+| `suggest` | `prompt` (the system prompt for Suggest) |
 
 `get_settings`, `update_settings(patch)` (JSON Merge Patch: `null` restores a
 default; the result is validated and nothing changes if it is invalid) and
@@ -129,6 +131,21 @@ Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
 | `llama-3.2-1b` | 808 MB | Phones |
 | `llama-3.2-3b` | 2.0 GB | Recent phones and laptops |
 | `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
+
+**Sync** (notes, reminders and settings, between two devices; the connection itself is
+still to come). `changes_since(time)` returns what changed here,
+`apply_changes` merges it on the other device, and `last_sync(device)` is the
+time to ask from next. Across devices, notes and reminders go by `guid`;
+the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
+
+- A note as a whole: the last save wins, by `modified_at`. Changing the text,
+  marking done, deleting and restoring all set it.
+- Reminders: each on its own. Going off is not a change, so they go off on
+  both devices.
+- Settings: each section on its own, by the date it last changed. `llm` and
+  `transcription` stay per device.
+- Deleted reminders stay in the table with a `deleted_at`, so the deletion
+  syncs. Purging a note does not sync.
 
 ### LLMManager
 

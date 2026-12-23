@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::sync::{Changes, SyncReport};
 use crate::{Result, Settings};
 
 pub type NoteId = i64;
@@ -17,13 +18,16 @@ pub struct Note {
     pub id: NoteId,
     pub text: String,
     pub created_at: i64,
-    /// Last change to the text.
+    /// Last change by the user of any kind (text, done, deleted), for sync.
+    /// Notifications do not count.
     pub modified_at: i64,
+    /// Last change to the text, for sorting and display.
+    pub note_changed_at: i64,
     /// Last notification sent about this note (a reminder or a nudge).
     pub notified_at: Option<i64>,
-    /// Soft-deleted: in the trash, hidden from listings and notifications
+    /// When it was soft-deleted: in the trash, hidden from listings and notifications
     /// unless asked for. [`DBManager::restore_note`] brings it back.
-    pub deleted: bool,
+    pub deleted_at: Option<i64>,
     /// Done: still listed, but its reminders no longer fire and it is never
     /// used for a nudge.
     pub done: bool,
@@ -86,7 +90,7 @@ pub struct DueReminder {
     pub note: Note,
 }
 
-/// Which notes a listing or search includes, by their deleted flag.
+/// Which notes a listing or search includes, by whether they are deleted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeletedFilter {
@@ -109,7 +113,7 @@ fn default_limit() -> u32 {
 /// Paging and filtering for [`DBManager::list_notes`] and
 /// [`DBManager::search_notes`].
 ///
-/// Listings are newest first (by `modified_at`); searches are best match
+/// Listings are newest first (by `note_changed_at`); searches are best match
 /// first. Ties are broken by id, so pages are stable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NoteQuery {
@@ -189,15 +193,16 @@ pub trait DBManager: Send + Sync {
     async fn import_note(&self, key: &str, text: &str, created_at: i64) -> Result<Option<Note>>;
     /// A note by id, deleted or not.
     async fn get_note(&self, id: NoteId) -> Result<Option<Note>>;
-    /// Replace a note's text and bump `modified_at`. Fails with `NotFound` if
+    /// Replace a note's text and bump `modified_at` and `note_changed_at`. Fails with `NotFound` if
     /// absent and `InvalidArgument` if `text` is blank.
     async fn update_note(&self, id: NoteId, text: &str) -> Result<Note>;
-    /// Soft-delete: set the deleted flag. Its reminders stay but do not fire.
+    /// Soft-delete: set `deleted_at`. Its reminders stay but do not fire.
     /// Fails with `NotFound` if absent.
     async fn delete_note(&self, id: NoteId) -> Result<Note>;
-    /// Clear the deleted flag. Fails with `NotFound` if absent.
+    /// Clear `deleted_at`. Fails with `NotFound` if absent.
     async fn restore_note(&self, id: NoteId) -> Result<Note>;
-    /// Mark a note done or not done. Does not change `modified_at`. Fails
+    /// Mark a note done or not done. Does not change
+    /// `note_changed_at`, so it keeps its place in the list. Fails
     /// with `NotFound` if absent.
     async fn set_note_done(&self, id: NoteId, done: bool) -> Result<Note>;
     /// Remove a note and its reminders for good. `false` if it was absent.
@@ -207,7 +212,7 @@ pub trait DBManager: Send + Sync {
     /// Record that a notification about the note went out at `at`.
     async fn mark_note_notified(&self, id: NoteId, at: i64) -> Result<Note>;
 
-    /// Notes, most recently modified first.
+    /// Notes, most recently changed first.
     async fn list_notes(&self, query: &NoteQuery) -> Result<Page<Note>>;
     /// Full-text search (FTS5). Each whitespace separated word must appear;
     /// the last one matches as a prefix, for search-as-you-type.
@@ -272,6 +277,24 @@ pub trait DBManager: Send + Sync {
     /// store the result. Fails with `InvalidArgument`, changing nothing, if the
     /// result is not valid settings.
     async fn update_settings(&self, patch: Value) -> Result<Settings>;
-    /// Forget every stored setting and return the defaults.
+    /// Put every setting back to its default and return them.
     async fn reset_settings(&self) -> Result<Settings>;
+
+    // ----- sync ----------------------------------------------------------
+    // Notes, reminders and some settings; see [`crate::sync`]. Purging is not synced:
+    // the other device keeps the note.
+
+    /// This database's id, by which the other device knows it.
+    async fn device_id(&self) -> Result<String>;
+    /// When `device`'s changes were last stored here, by its own clock, to
+    /// pass to its `changes_since`; 0 if never.
+    async fn last_sync(&self, device: &str) -> Result<i64>;
+    /// Notes (or their reminders) and settings changed here since `since`, and
+    /// [`SYNC_OVERLAP_MS`](crate::sync::SYNC_OVERLAP_MS) before it.
+    async fn changes_since(&self, since: i64) -> Result<Changes>;
+    /// Merge the other device's changes into this database and remember the
+    /// time of the sync, all or nothing. Reminders come with the notes, so do not
+    /// look for dates in the texts. Fails with `InvalidArgument` if the other
+    /// device's sync version differs.
+    async fn apply_changes(&self, changes: &Changes) -> Result<SyncReport>;
 }

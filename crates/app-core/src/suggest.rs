@@ -1,7 +1,8 @@
 //! Suggest: ask the LLM for a new note based on a sample of recent ones.
 
 use crate::{
-    DBManager, Error, GenerateOptions, LLMManager, LlmSettings, Note, Result, TokenStream,
+    DBManager, Error, GenerateOptions, LLMManager, LlmSettings, Note, Result, Settings,
+    SuggestSettings, TokenStream,
 };
 
 /// Longest excerpt of one note put in the prompt, in characters, so a few
@@ -10,16 +11,21 @@ const MAX_NOTE_CHARS: usize = 400;
 
 /// Stream a suggested note, using the LLM settings stored in `db`.
 pub async fn suggest(db: &dyn DBManager, llm: &dyn LLMManager) -> Result<TokenStream> {
-    let settings = db.get_settings().await?.llm;
-    if !settings.enabled {
+    let Settings {
+        llm: model,
+        suggest,
+        ..
+    } = db.get_settings().await?;
+    if !model.enabled {
         return Err(Error::ModelUnavailable(
             "Suggest is turned off in settings".into(),
         ));
     }
     let notes = db
-        .sample_notes(settings.sample_size, settings.sample_window)
+        .sample_notes(model.sample_size, model.sample_window)
         .await?;
-    llm.prompt_stream(&prompt(&notes), options(&settings)).await
+    llm.prompt_stream(&prompt(&notes), options(&model, &suggest))
+        .await
 }
 
 /// The user prompt: the sampled notes, oldest first, then the request. With no
@@ -46,9 +52,9 @@ pub fn prompt(notes: &[Note]) -> String {
     out
 }
 
-pub fn options(settings: &LlmSettings) -> GenerateOptions {
+pub fn options(settings: &LlmSettings, suggest: &SuggestSettings) -> GenerateOptions {
     GenerateOptions {
-        system: Some(settings.suggest_prompt.clone()),
+        system: Some(suggest.prompt.clone()),
         max_tokens: settings.max_tokens,
         temperature: settings.temperature,
         top_k: settings.top_k as i32,
@@ -85,8 +91,9 @@ mod tests {
             text: text.into(),
             created_at: 0,
             modified_at: 0,
+            note_changed_at: 0,
             notified_at: None,
-            deleted: false,
+            deleted_at: None,
             done: false,
         }
     }
@@ -117,9 +124,12 @@ mod tests {
             seed: Some(3),
             ..LlmSettings::default()
         };
-        let o = options(&settings);
+        let suggest = SuggestSettings {
+            prompt: "Be brief.".into(),
+        };
+        let o = options(&settings, &suggest);
         assert_eq!((o.top_k, o.top_p, o.seed), (12, 0.5, Some(3)));
-        assert_eq!(o.system.as_deref(), Some(settings.suggest_prompt.as_str()));
+        assert_eq!(o.system.as_deref(), Some("Be brief."));
     }
 
     #[test]
