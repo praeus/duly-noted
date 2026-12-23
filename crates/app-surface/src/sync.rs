@@ -1,11 +1,10 @@
 //! What two paired devices send each other to keep their notes the same.
 //!
-//! Each device numbers its changes. A device asks the other for everything
-//! after the last number it saved ([`DBManager::sync_cursor`]), gets it as
-//! [`Changes`], and merges it with [`DBManager::apply_changes`]. Sending the
-//! same changes twice is harmless.
+//! A device asks the other for everything changed since they last synced
+//! ([`DBManager::last_sync`]), gets it as [`Changes`], and merges it with
+//! [`DBManager::apply_changes`]. Sending the same changes twice is harmless.
 //!
-//! [`DBManager::sync_cursor`]: crate::DBManager::sync_cursor
+//! [`DBManager::last_sync`]: crate::DBManager::last_sync
 //! [`DBManager::apply_changes`]: crate::DBManager::apply_changes
 
 use std::collections::BTreeMap;
@@ -17,6 +16,10 @@ use crate::Repeat;
 /// The version of these types and of the merge rules. Devices sync only when
 /// theirs are the same.
 pub const SYNC_VERSION: u32 = 1;
+
+/// How far before the last sync to look for changes (one hour), in case the
+/// clock was set back or a change was being saved just then.
+pub const SYNC_OVERLAP_MS: i64 = 3_600_000;
 
 /// A note with its reminders, as it is on the sending device. Times are Unix
 /// milliseconds.
@@ -31,10 +34,8 @@ pub struct SyncNote {
     pub done: bool,
     /// Last change to `deleted` or `done`.
     pub status_at: i64,
-    /// By guid, like `deleted_reminders`.
+    /// By guid, deleted ones included.
     pub reminders: BTreeMap<String, SyncReminder>,
-    /// When each deleted reminder was deleted.
-    pub deleted_reminders: BTreeMap<String, i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -44,20 +45,14 @@ pub struct SyncReminder {
     /// after its time does not go off again.
     pub notified_at: Option<i64>,
     pub created_at: i64,
-    /// Last change by the user. Going off is not a change.
+    /// Last change by the user, deleting included. Going off is not a change.
     pub modified_at: i64,
+    pub deleted_at: Option<i64>,
     pub phrase: Option<String>,
     pub repeat: Option<Repeat>,
 }
 
-/// A note removed for good.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PurgedNote {
-    pub guid: String,
-    pub purged_at: i64,
-}
-
-/// One device's changes after some number, oldest first.
+/// One device's changes since some time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Changes {
     /// [`SYNC_VERSION`] of the sender.
@@ -65,16 +60,14 @@ pub struct Changes {
     /// The sending device's id.
     pub from: String,
     pub notes: Vec<SyncNote>,
-    pub purged: Vec<PurgedNote>,
-    /// The number to ask from next time.
-    pub up_to: i64,
-    /// There are more: ask again from `up_to`.
-    pub more: bool,
+    /// When these were collected, by the sender's clock: what to ask from
+    /// next time.
+    pub at: i64,
 }
 
 /// What applying [`Changes`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncReport {
-    /// Notes added, changed or removed here.
+    /// Notes added or changed here.
     pub changed: u32,
 }

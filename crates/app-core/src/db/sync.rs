@@ -1,34 +1,31 @@
 //! Reading and applying changes for sync. The rules for combining two
 //! versions of a note are in [`crate::sync`].
 
-use app_surface::sync::{Changes, PurgedNote, SyncNote, SyncReminder, SyncReport, SYNC_VERSION};
+use std::collections::BTreeMap;
+
+use app_surface::sync::{
+    Changes, SyncNote, SyncReminder, SyncReport, SYNC_OVERLAP_MS, SYNC_VERSION,
+};
 use libsql::{params, Connection, Row};
 
 use super::{NoteId, Repeat};
-use crate::sync::{merge, survives};
+use crate::sync::merge;
 use crate::{Error, Result};
 
 const NOTE: &str = "id, guid, text, created_at, modified_at, deleted, done, status_at";
 
 pub(super) async fn device_id(conn: &Connection) -> Result<String> {
-    Ok(state(conn).await?.0)
-}
-
-/// This device's id and the number of its latest change.
-async fn state(conn: &Connection) -> Result<(String, i64)> {
-    let mut rows = conn
-        .query("SELECT device_id, last_change FROM sync_state", ())
-        .await?;
+    let mut rows = conn.query("SELECT device_id FROM sync_device", ()).await?;
     match rows.next().await? {
-        Some(row) => Ok((row.get(0)?, row.get(1)?)),
-        None => Err(Error::Db("sync_state is empty".into())),
+        Some(row) => Ok(row.get(0)?),
+        None => Err(Error::Db("sync_device is empty".into())),
     }
 }
 
-pub(super) async fn cursor(conn: &Connection, device: &str) -> Result<i64> {
+pub(super) async fn last_sync(conn: &Connection, device: &str) -> Result<i64> {
     let mut rows = conn
         .query(
-            "SELECT received FROM sync_peer WHERE device_id = ?1",
+            "SELECT synced_at FROM sync_peer WHERE device_id = ?1",
             [device],
         )
         .await?;
@@ -38,50 +35,19 @@ pub(super) async fn cursor(conn: &Connection, device: &str) -> Result<i64> {
     })
 }
 
-pub(super) async fn forget(conn: &Connection, device: &str) -> Result<()> {
-    conn.execute("DELETE FROM sync_peer WHERE device_id = ?1", [device])
-        .await?;
-    Ok(())
-}
-
-/// Call in a transaction, so the parts belong together.
-pub(super) async fn changes_since(conn: &Connection, since: i64, limit: u32) -> Result<Changes> {
-    if limit == 0 {
-        return Err(Error::InvalidArgument("limit must be at least 1".into()));
-    }
-    let (from, last_change) = state(conn).await?;
-    // A number this device has not reached: it was restored from a backup.
-    let since = if since > last_change { 0 } else { since };
-
-    // The numbers to send, one past the limit to see whether there are more.
-    let mut numbers: Vec<i64> = Vec::new();
-    let mut rows = conn
-        .query(
-            "SELECT change_no FROM note WHERE change_no > ?1
-             UNION ALL SELECT change_no FROM purged_note WHERE change_no > ?1
-             ORDER BY change_no LIMIT ?2",
-            [since, i64::from(limit) + 1],
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        numbers.push(row.get(0)?);
-    }
-    drop(rows);
-    let more = numbers.len() > limit as usize;
-    let up_to = if more {
-        numbers[limit as usize - 1]
-    } else {
-        last_change
-    };
-
+/// Call in a transaction, so the parts belong together. `now` is the time.
+pub(super) async fn changes_since(conn: &Connection, since: i64, now: i64) -> Result<Changes> {
+    let since = since - SYNC_OVERLAP_MS;
     let mut found = Vec::new();
     let mut rows = conn
         .query(
             &format!(
-                "SELECT {NOTE} FROM note WHERE change_no > ?1 AND change_no <= ?2
-                 ORDER BY change_no"
+                "SELECT {NOTE} FROM note n
+                 WHERE modified_at >= ?1 OR status_at >= ?1
+                    OR EXISTS (SELECT 1 FROM reminder r
+                               WHERE r.note_id = n.id AND r.modified_at >= ?1)"
             ),
-            [since, up_to],
+            [since],
         )
         .await?;
     while let Some(row) = rows.next().await? {
@@ -94,29 +60,16 @@ pub(super) async fn changes_since(conn: &Connection, since: i64, limit: u32) -> 
         notes.push(note);
     }
 
-    let mut purged = Vec::new();
-    let mut rows = conn
-        .query(
-            "SELECT guid, purged_at FROM purged_note
-             WHERE change_no > ?1 AND change_no <= ?2 ORDER BY change_no",
-            [since, up_to],
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        purged.push(purged_from_row(&row)?);
-    }
     Ok(Changes {
         version: SYNC_VERSION,
-        from,
+        from: device_id(conn).await?,
         notes,
-        purged,
-        up_to,
-        more,
+        at: now,
     })
 }
 
-/// Call in a transaction: either everything is stored, with the number to go
-/// on from, or nothing is.
+/// Call in a transaction: either everything is stored, with the time of
+/// the sync, or nothing is.
 pub(super) async fn apply(conn: &Connection, changes: &Changes) -> Result<SyncReport> {
     if changes.version != SYNC_VERSION {
         return Err(Error::InvalidArgument(format!(
@@ -132,16 +85,6 @@ pub(super) async fn apply(conn: &Connection, changes: &Changes) -> Result<SyncRe
     let mut report = SyncReport::default();
     for theirs in &changes.notes {
         let Some((id, ours)) = find_note(conn, &theirs.guid).await? else {
-            if let Some(purged) = find_purged(conn, &theirs.guid).await? {
-                if !survives(theirs, &purged) {
-                    continue;
-                }
-                conn.execute(
-                    "DELETE FROM purged_note WHERE guid = ?1",
-                    [theirs.guid.as_str()],
-                )
-                .await?;
-            }
             insert_note(conn, theirs).await?;
             report.changed += 1;
             continue;
@@ -152,26 +95,10 @@ pub(super) async fn apply(conn: &Connection, changes: &Changes) -> Result<SyncRe
             report.changed += 1;
         }
     }
-    for purged in &changes.purged {
-        if let Some((id, ours)) = find_note(conn, &purged.guid).await? {
-            if survives(&ours, purged) {
-                continue;
-            }
-            conn.execute("DELETE FROM note WHERE id = ?1", [id]).await?;
-            report.changed += 1;
-        }
-        conn.execute(
-            "INSERT INTO purged_note (guid, purged_at) VALUES (?1, ?2)
-             ON CONFLICT(guid) DO UPDATE SET purged_at = excluded.purged_at
-             WHERE excluded.purged_at > purged_at",
-            params![purged.guid.as_str(), purged.purged_at],
-        )
-        .await?;
-    }
     conn.execute(
-        "INSERT INTO sync_peer (device_id, received) VALUES (?1, ?2)
-         ON CONFLICT(device_id) DO UPDATE SET received = excluded.received",
-        params![changes.from.as_str(), changes.up_to],
+        "INSERT INTO sync_peer (device_id, synced_at) VALUES (?1, ?2)
+         ON CONFLICT(device_id) DO UPDATE SET synced_at = excluded.synced_at",
+        params![changes.from.as_str(), changes.at],
     )
     .await?;
     Ok(report)
@@ -190,23 +117,11 @@ async fn find_note(conn: &Connection, guid: &str) -> Result<Option<(NoteId, Sync
     Ok(Some((id, note)))
 }
 
-async fn find_purged(conn: &Connection, guid: &str) -> Result<Option<PurgedNote>> {
-    let mut rows = conn
-        .query(
-            "SELECT guid, purged_at FROM purged_note WHERE guid = ?1",
-            [guid],
-        )
-        .await?;
-    match rows.next().await? {
-        Some(row) => Ok(Some(purged_from_row(&row)?)),
-        None => Ok(None),
-    }
-}
-
 async fn load_reminders(conn: &Connection, id: NoteId, note: &mut SyncNote) -> Result<()> {
     let mut rows = conn
         .query(
-            "SELECT guid, remind_at, notified_at, created_at, modified_at, phrase, repeat
+            "SELECT guid, remind_at, notified_at, created_at, modified_at, phrase, repeat,
+                    deleted_at
              FROM reminder WHERE note_id = ?1",
             [id],
         )
@@ -222,17 +137,9 @@ async fn load_reminders(conn: &Connection, id: NoteId, note: &mut SyncNote) -> R
                 .get::<Option<String>>(6)?
                 .as_deref()
                 .and_then(Repeat::parse),
+            deleted_at: row.get(7)?,
         };
         note.reminders.insert(row.get(0)?, reminder);
-    }
-    let mut rows = conn
-        .query(
-            "SELECT guid, deleted_at FROM deleted_reminder WHERE note_id = ?1",
-            [id],
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        note.deleted_reminders.insert(row.get(0)?, row.get(1)?);
     }
     Ok(())
 }
@@ -253,12 +160,7 @@ async fn insert_note(conn: &Connection, note: &SyncNote) -> Result<()> {
     )
     .await?;
     let id = conn.last_insert_rowid();
-    let empty = SyncNote {
-        reminders: Default::default(),
-        deleted_reminders: Default::default(),
-        ..note.clone()
-    };
-    store_reminders(conn, id, &empty, note).await
+    store_reminders(conn, id, &BTreeMap::new(), &note.reminders).await
 }
 
 /// Bring the stored note `old` to `new`.
@@ -278,43 +180,28 @@ async fn store_note(conn: &Connection, id: NoteId, old: &SyncNote, new: &SyncNot
         ],
     )
     .await?;
-    store_reminders(conn, id, old, new).await
+    store_reminders(conn, id, &old.reminders, &new.reminders).await
 }
 
 async fn store_reminders(
     conn: &Connection,
     id: NoteId,
-    old: &SyncNote,
-    new: &SyncNote,
+    old: &BTreeMap<String, SyncReminder>,
+    new: &BTreeMap<String, SyncReminder>,
 ) -> Result<()> {
-    for guid in old.reminders.keys() {
-        if !new.reminders.contains_key(guid) {
-            conn.execute("DELETE FROM reminder WHERE guid = ?1", [guid.as_str()])
-                .await?;
-        }
-    }
-    for guid in old.deleted_reminders.keys() {
-        if !new.deleted_reminders.contains_key(guid) {
-            conn.execute(
-                "DELETE FROM deleted_reminder WHERE guid = ?1",
-                [guid.as_str()],
-            )
-            .await?;
-        }
-    }
-    for (guid, r) in &new.reminders {
-        if old.reminders.get(guid) == Some(r) {
+    for (guid, r) in new {
+        if old.get(guid) == Some(r) {
             continue;
         }
         // Updating in place keeps its local id, which notifications use.
         conn.execute(
             "INSERT INTO reminder (guid, note_id, remind_at, notified_at, created_at,
-                                   modified_at, phrase, repeat)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                   modified_at, phrase, repeat, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(guid) DO UPDATE SET
                  remind_at = excluded.remind_at, notified_at = excluded.notified_at,
                  modified_at = excluded.modified_at, phrase = excluded.phrase,
-                 repeat = excluded.repeat",
+                 repeat = excluded.repeat, deleted_at = excluded.deleted_at",
             params![
                 guid.as_str(),
                 id,
@@ -323,20 +210,11 @@ async fn store_reminders(
                 r.created_at,
                 r.modified_at,
                 r.phrase.as_deref(),
-                r.repeat.map(Repeat::as_str)
+                r.repeat.map(Repeat::as_str),
+                r.deleted_at
             ],
         )
         .await?;
-    }
-    for (guid, at) in &new.deleted_reminders {
-        if old.deleted_reminders.get(guid) != Some(at) {
-            conn.execute(
-                "INSERT INTO deleted_reminder (guid, note_id, deleted_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(guid) DO UPDATE SET deleted_at = excluded.deleted_at",
-                params![guid.as_str(), id, *at],
-            )
-            .await?;
-        }
     }
     Ok(())
 }
@@ -351,15 +229,7 @@ fn note_from_row(row: &Row) -> Result<(NoteId, SyncNote)> {
         deleted: row.get::<i64>(5)? != 0,
         done: row.get::<i64>(6)? != 0,
         status_at: row.get(7)?,
-        reminders: Default::default(),
-        deleted_reminders: Default::default(),
+        reminders: BTreeMap::new(),
     };
     Ok((row.get(0)?, note))
-}
-
-fn purged_from_row(row: &Row) -> Result<PurgedNote> {
-    Ok(PurgedNote {
-        guid: row.get(0)?,
-        purged_at: row.get(1)?,
-    })
 }

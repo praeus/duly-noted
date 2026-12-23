@@ -396,7 +396,7 @@ async fn databases_from_older_versions_are_upgraded() {
     assert_eq!(db.add_reminder(1, 5, None).await.unwrap().repeat, None);
 
     // Notes and reminders from before sync can be synced.
-    let changes = db.changes_since(0, 100).await.unwrap();
+    let changes = db.changes_since(0).await.unwrap();
     let old = &changes.notes[0];
     assert_eq!((old.guid.len(), old.status_at), (36, 1));
     assert_eq!(old.reminders.len(), 3);
@@ -432,6 +432,15 @@ async fn reminders_belong_to_notes() {
 
     assert!(db.delete_reminder(sooner.id).await.unwrap());
     assert!(!db.delete_reminder(sooner.id).await.unwrap());
+    assert_eq!(db.get_reminder(sooner.id).await.unwrap(), None);
+    assert_eq!(db.next_reminder_at().await.unwrap(), Some(1_500));
+    assert_eq!(db.due_reminders(9_000).await.unwrap().len(), 2);
+    for result in [
+        db.update_reminder(sooner.id, 1, None).await,
+        db.mark_reminder_notified(sooner.id, 1).await,
+    ] {
+        assert!(matches!(result, Err(Error::NotFound(_))));
+    }
     assert_eq!(
         db.reminders_for(ids[0]).await.unwrap(),
         std::slice::from_ref(&later)

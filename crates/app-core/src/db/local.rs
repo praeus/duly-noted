@@ -99,96 +99,47 @@ CREATE TABLE note_import (
 "#,
     r#"
 -- Sync with a paired device. Notes and reminders get a guid, the same on both
--- devices; the integer ids stay local. Triggers number every change to a note
--- or its reminders, so a device can ask for what is new since a number.
-CREATE TABLE sync_state (
-    one         INTEGER PRIMARY KEY CHECK (one = 1),
-    device_id   TEXT NOT NULL,
-    last_change INTEGER NOT NULL
+-- devices; the integer ids stay local. Every change is dated, so a device can
+-- ask for what is new since the last sync.
+CREATE TABLE sync_device (
+    device_id TEXT NOT NULL
 );
-INSERT INTO sync_state (one, device_id, last_change)
-VALUES (1, lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
+INSERT INTO sync_device (device_id)
+VALUES (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
         || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2)
-        || '-' || hex(randomblob(6))),
-        (SELECT coalesce(max(id), 0) FROM note));
+        || '-' || hex(randomblob(6))));
 
--- The paired device, and the number of its last change stored here.
+-- The paired device, and when (by its clock) its changes were last stored
+-- here.
 CREATE TABLE sync_peer (
     device_id TEXT PRIMARY KEY NOT NULL,
-    received  INTEGER NOT NULL
+    synced_at INTEGER NOT NULL
 );
 
 ALTER TABLE note ADD COLUMN guid TEXT NOT NULL DEFAULT '';
 -- Last change to deleted or done; modified_at is for the text.
 ALTER TABLE note ADD COLUMN status_at INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE note ADD COLUMN change_no INTEGER NOT NULL DEFAULT 0;
-UPDATE note SET status_at = modified_at, change_no = id,
+UPDATE note SET status_at = modified_at,
     guid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
         || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2)
         || '-' || hex(randomblob(6)));
 CREATE UNIQUE INDEX note_guid_idx ON note(guid);
-CREATE INDEX note_change_idx ON note(change_no);
 
 ALTER TABLE reminder ADD COLUMN guid TEXT NOT NULL DEFAULT '';
--- Last change by the user; going off does not count.
+-- Last change by the user, deleting included; going off does not count.
 ALTER TABLE reminder ADD COLUMN modified_at INTEGER NOT NULL DEFAULT 0;
 UPDATE reminder SET modified_at = created_at,
     guid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
         || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2)
         || '-' || hex(randomblob(6)));
 CREATE UNIQUE INDEX reminder_guid_idx ON reminder(guid);
-
--- What was removed for good, so the other device removes it too.
-CREATE TABLE deleted_reminder (
-    guid       TEXT PRIMARY KEY NOT NULL,
-    note_id    INTEGER NOT NULL REFERENCES note(id) ON DELETE CASCADE,
-    deleted_at INTEGER NOT NULL
-);
-CREATE INDEX deleted_reminder_note_idx ON deleted_reminder(note_id);
-CREATE TABLE purged_note (
-    guid         TEXT PRIMARY KEY NOT NULL,
-    purged_at    INTEGER NOT NULL,
-    change_no    INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX purged_note_change_idx ON purged_note(change_no);
-
-CREATE TRIGGER note_change_insert AFTER INSERT ON note BEGIN
-    UPDATE sync_state SET last_change = last_change + 1;
-    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.id;
-END;
-CREATE TRIGGER note_change_update AFTER UPDATE OF text, modified_at, status_at ON note BEGIN
-    UPDATE sync_state SET last_change = last_change + 1;
-    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.id;
-END;
-CREATE TRIGGER purged_note_change_insert AFTER INSERT ON purged_note BEGIN
-    UPDATE sync_state SET last_change = last_change + 1;
-    UPDATE purged_note SET change_no = (SELECT last_change FROM sync_state) WHERE guid = new.guid;
-END;
-CREATE TRIGGER purged_note_change_update AFTER UPDATE OF purged_at ON purged_note BEGIN
-    UPDATE sync_state SET last_change = last_change + 1;
-    UPDATE purged_note SET change_no = (SELECT last_change FROM sync_state) WHERE guid = new.guid;
-END;
-CREATE TRIGGER reminder_change_insert AFTER INSERT ON reminder BEGIN
-    UPDATE sync_state SET last_change = last_change + 1;
-    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.note_id;
-END;
-CREATE TRIGGER reminder_change_update AFTER UPDATE OF modified_at ON reminder BEGIN
-    UPDATE sync_state SET last_change = last_change + 1;
-    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.note_id;
-END;
-CREATE TRIGGER deleted_reminder_change_insert AFTER INSERT ON deleted_reminder BEGIN
-    UPDATE sync_state SET last_change = last_change + 1;
-    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.note_id;
-END;
-CREATE TRIGGER deleted_reminder_change_update AFTER UPDATE OF deleted_at ON deleted_reminder BEGIN
-    UPDATE sync_state SET last_change = last_change + 1;
-    UPDATE note SET change_no = (SELECT last_change FROM sync_state) WHERE id = new.note_id;
-END;
+-- Deleted reminders stay, so that the deletion can be synced.
+ALTER TABLE reminder ADD COLUMN deleted_at INTEGER;
 "#,
 ];
 
 /// A reminder that has not fired, or that repeats.
-const PENDING: &str = "(r.notified_at IS NULL OR r.repeat IS NOT NULL)";
+const PENDING: &str = "(r.deleted_at IS NULL AND (r.notified_at IS NULL OR r.repeat IS NOT NULL))";
 
 const NOTE_COLUMNS: &str =
     "n.id, n.text, n.created_at, n.modified_at, n.notified_at, n.deleted, n.done";
@@ -275,33 +226,6 @@ impl LocalDBManager {
 }
 
 impl LocalDBManager {
-    /// Remove the notes matching `condition` for good, leaving a record of
-    /// each for sync.
-    async fn purge(
-        &self,
-        condition: &str,
-        params: impl libsql::params::IntoParams + Clone,
-    ) -> Result<u64> {
-        let conn = self.conn.lock().await;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        tx.execute(
-            &format!(
-                "INSERT INTO purged_note (guid, purged_at)
-                 SELECT guid, max({}, status_at, modified_at) FROM note WHERE {condition}",
-                now_ms()
-            ),
-            params.clone(),
-        )
-        .await?;
-        let purged = tx
-            .execute(&format!("DELETE FROM note WHERE {condition}"), params)
-            .await?;
-        tx.commit().await?;
-        Ok(purged)
-    }
-
     async fn insert_reminder(
         &self,
         note_id: NoteId,
@@ -398,10 +322,12 @@ impl DBManager for LocalDBManager {
             .query(
                 &format!(
                     "INSERT INTO note (text, created_at, modified_at, status_at, guid)
-                     VALUES (?1, ?2, ?2, ?2, ?3)
+                     VALUES (?1, ?2, ?2, ?3, ?4)
                      RETURNING {NOTE_FIELDS}"
                 ),
-                params![text, created_at, new_guid()],
+                // Dated now for sync: it may have been written before the
+                // last one.
+                params![text, created_at, now_ms(), new_guid()],
             )
             .await?;
         let note = match rows.next().await? {
@@ -429,10 +355,12 @@ impl DBManager for LocalDBManager {
     async fn update_note(&self, id: NoteId, text: &str) -> Result<Note> {
         check_text(text)?;
         // Always later than the last edit, even if that came from a device
-        // whose clock is ahead.
+        // whose clock is ahead. A note in the trash stays there: only an edit
+        // on a device that has not seen the deletion undoes it.
         self.note_query(
             &format!(
-                "UPDATE note SET text = ?2, modified_at = max(?3, modified_at + 1)
+                "UPDATE note SET text = ?2, modified_at = max(?3, modified_at + 1),
+                     status_at = iif(deleted, max(?3, modified_at + 1, status_at), status_at)
                  WHERE id = ?1 RETURNING {NOTE_FIELDS}"
             ),
             params![id, text, now_ms()],
@@ -478,11 +406,15 @@ impl DBManager for LocalDBManager {
     }
 
     async fn purge_note(&self, id: NoteId) -> Result<bool> {
-        Ok(self.purge("id = ?1", [id]).await? > 0)
+        let conn = self.conn.lock().await;
+        Ok(conn.execute("DELETE FROM note WHERE id = ?1", [id]).await? > 0)
     }
 
     async fn purge_deleted(&self) -> Result<u64> {
-        self.purge("deleted = 1", ()).await
+        let conn = self.conn.lock().await;
+        Ok(conn
+            .execute("DELETE FROM note WHERE deleted = 1", ())
+            .await?)
     }
 
     async fn mark_note_notified(&self, id: NoteId, at: i64) -> Result<Note> {
@@ -621,7 +553,10 @@ impl DBManager for LocalDBManager {
 
     async fn get_reminder(&self, id: ReminderId) -> Result<Option<Reminder>> {
         self.reminder_query(
-            &format!("SELECT {REMINDER_COLUMNS} FROM reminder r WHERE r.id = ?1"),
+            &format!(
+                "SELECT {REMINDER_COLUMNS} FROM reminder r
+                 WHERE r.id = ?1 AND r.deleted_at IS NULL"
+            ),
             [id],
         )
         .await
@@ -632,7 +567,8 @@ impl DBManager for LocalDBManager {
         let mut rows = conn
             .query(
                 &format!(
-                    "SELECT {REMINDER_COLUMNS} FROM reminder r WHERE r.note_id = ?1
+                    "SELECT {REMINDER_COLUMNS} FROM reminder r
+                     WHERE r.note_id = ?1 AND r.deleted_at IS NULL
                      ORDER BY r.remind_at, r.id"
                 ),
                 [note_id],
@@ -655,7 +591,7 @@ impl DBManager for LocalDBManager {
             &format!(
                 "UPDATE reminder SET remind_at = ?2, notified_at = NULL, phrase = NULL, repeat = ?3,
                      modified_at = max(?4, modified_at + 1)
-                 WHERE id = ?1
+                 WHERE id = ?1 AND deleted_at IS NULL
                  RETURNING {REMINDER_FIELDS}"
             ),
             params![id, remind_at, repeat.map(Repeat::as_str), now_ms()],
@@ -666,20 +602,15 @@ impl DBManager for LocalDBManager {
 
     async fn delete_reminder(&self, id: ReminderId) -> Result<bool> {
         let conn = self.conn.lock().await;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        tx.execute(
-            "INSERT INTO deleted_reminder (guid, note_id, deleted_at)
-             SELECT guid, note_id, max(?2, modified_at) FROM reminder WHERE id = ?1",
-            [id, now_ms()],
-        )
-        .await?;
-        let deleted = tx
-            .execute("DELETE FROM reminder WHERE id = ?1", [id])
-            .await?;
-        tx.commit().await?;
-        Ok(deleted > 0)
+        Ok(conn
+            .execute(
+                "UPDATE reminder SET deleted_at = max(?2, modified_at + 1),
+                                     modified_at = max(?2, modified_at + 1)
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                [id, now_ms()],
+            )
+            .await?
+            > 0)
     }
 
     async fn due_reminders(&self, now: i64) -> Result<Vec<DueReminder>> {
@@ -729,7 +660,10 @@ impl DBManager for LocalDBManager {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
         let mut rows = tx
-            .query("SELECT remind_at, repeat FROM reminder WHERE id = ?1", [id])
+            .query(
+                "SELECT remind_at, repeat FROM reminder WHERE id = ?1 AND deleted_at IS NULL",
+                [id],
+            )
             .await?;
         let (remind_at, repeat) = match rows.next().await? {
             Some(row) => (row.get::<i64>(0)?, repeat_from(row.get(1)?)),
@@ -816,22 +750,17 @@ impl DBManager for LocalDBManager {
         sync::device_id(&conn).await
     }
 
-    async fn sync_cursor(&self, device: &str) -> Result<i64> {
+    async fn last_sync(&self, device: &str) -> Result<i64> {
         let conn = self.conn.lock().await;
-        sync::cursor(&conn, device).await
+        sync::last_sync(&conn, device).await
     }
 
-    async fn forget_device(&self, device: &str) -> Result<()> {
-        let conn = self.conn.lock().await;
-        sync::forget(&conn, device).await
-    }
-
-    async fn changes_since(&self, since: i64, limit: u32) -> Result<Changes> {
+    async fn changes_since(&self, since: i64) -> Result<Changes> {
         let conn = self.conn.lock().await;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .await?;
-        let changes = sync::changes_since(&tx, since, limit).await?;
+        let changes = sync::changes_since(&tx, since, now_ms()).await?;
         tx.commit().await?;
         Ok(changes)
     }

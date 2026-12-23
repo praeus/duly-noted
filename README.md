@@ -131,9 +131,9 @@ Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
 | `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
 
 **Sync** (notes and reminders, between two devices; the connection itself is
-still to come). `changes_since(number, limit)` returns what changed here,
-`apply_changes` merges it on the other device, and `sync_cursor(device)` is the
-number to ask from next. Across devices, notes and reminders go by `guid`;
+still to come). `changes_since(time)` returns what changed here,
+`apply_changes` merges it on the other device, and `last_sync(device)` is the
+time to ask from next. Across devices, notes and reminders go by `guid`;
 the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
 
 - Text (dated by `modified_at`): the last save wins.
@@ -141,8 +141,8 @@ the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
   from the text. An edit later than the deletion brings a note back.
 - Reminders: each on its own. Going off is not a change, so they go off on
   both devices.
-- Notes and reminders removed for good leave a record, so they do not come
-  back.
+- Deleted reminders stay in the table with a `deleted_at`, so the deletion
+  syncs. Purging a note does not sync.
 
 ### LLMManager
 

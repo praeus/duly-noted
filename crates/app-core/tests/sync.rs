@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use app_core::sync::Changes;
+use app_core::sync::{Changes, SYNC_OVERLAP_MS};
 use app_core::{DBManager, DeletedFilter, Error, LocalDBManager, Note, NoteQuery, Repeat};
 
 const WEEK: i64 = 7 * 24 * 3_600_000;
@@ -19,30 +19,19 @@ async fn tick() {
     tokio::time::sleep(Duration::from_millis(3)).await;
 }
 
-/// What `to` is still missing from `from`.
-async fn pending(from: &LocalDBManager, to: &LocalDBManager, limit: u32) -> Changes {
-    let since = to
-        .sync_cursor(&from.device_id().await.unwrap())
-        .await
-        .unwrap();
-    from.changes_since(since, limit).await.unwrap()
+/// What `to` is missing from `from`. Without the overlap, which would hide
+/// changes that were skipped.
+async fn pending(from: &LocalDBManager, to: &LocalDBManager) -> Changes {
+    let device = from.device_id().await.unwrap();
+    let since = to.last_sync(&device).await.unwrap();
+    from.changes_since(since + SYNC_OVERLAP_MS).await.unwrap()
 }
 
-/// Sync until neither has anything new.
 async fn sync(a: &LocalDBManager, b: &LocalDBManager) {
-    for _ in 0..200 {
-        let to_b = pending(a, b, 3).await;
-        let to_a = pending(b, a, 3).await;
-        if [&to_a, &to_b]
-            .iter()
-            .all(|c| c.notes.is_empty() && c.purged.is_empty())
-        {
-            return;
-        }
-        b.apply_changes(&to_b).await.unwrap();
-        a.apply_changes(&to_a).await.unwrap();
-    }
-    panic!("the devices keep sending each other changes");
+    let to_b = pending(a, b).await;
+    let to_a = pending(b, a).await;
+    b.apply_changes(&to_b).await.unwrap();
+    a.apply_changes(&to_a).await.unwrap();
 }
 
 async fn notes(db: &LocalDBManager) -> Vec<Note> {
@@ -56,8 +45,8 @@ async fn texts(db: &LocalDBManager) -> Vec<String> {
 }
 
 /// Everything a device holds, with what may differ between them left out.
-async fn contents(db: &LocalDBManager) -> (Vec<app_core::sync::SyncNote>, Vec<String>) {
-    let mut all = db.changes_since(0, 100_000).await.unwrap();
+async fn contents(db: &LocalDBManager) -> Vec<app_core::sync::SyncNote> {
+    let mut all = db.changes_since(0).await.unwrap();
     for note in &mut all.notes {
         for r in note.reminders.values_mut() {
             r.notified_at = None;
@@ -67,9 +56,7 @@ async fn contents(db: &LocalDBManager) -> (Vec<app_core::sync::SyncNote>, Vec<St
         }
     }
     all.notes.sort_by(|x, y| x.guid.cmp(&y.guid));
-    let mut purged: Vec<_> = all.purged.into_iter().map(|p| p.guid).collect();
-    purged.sort();
-    (all.notes, purged)
+    all.notes
 }
 
 /// The two devices with one note, "milk", on both. Returns its two ids.
@@ -123,7 +110,7 @@ async fn the_last_save_wins() {
     assert_eq!(texts(&a).await, ["milk from a"]);
     assert_eq!(contents(&a).await, contents(&b).await);
     // Sent again, an old change does nothing.
-    let all = a.changes_since(0, 100).await.unwrap();
+    let all = a.changes_since(0).await.unwrap();
     b.update_note(there, "newer").await.unwrap();
     assert_eq!(b.apply_changes(&all).await.unwrap().changed, 0);
     assert_eq!(texts(&b).await, ["newer"]);
@@ -150,58 +137,36 @@ async fn done_survives_an_edit_on_the_other_device() {
 
 #[tokio::test]
 async fn the_later_of_edit_and_deletion_wins() {
-    // To the trash, or for good.
-    for (delete_first, purge) in [(true, false), (false, false), (true, true), (false, true)] {
+    for delete_first in [true, false] {
         let (a, b, id, there) = synced_note().await;
         b.add_reminder(there, 9_000, None).await.unwrap();
         sync(&a, &b).await;
-        if !delete_first {
-            b.update_note(there, "oat milk").await.unwrap();
-            tick().await;
-        }
-        if purge {
-            a.purge_note(id).await.unwrap();
-        } else {
-            a.delete_note(id).await.unwrap();
-        }
         if delete_first {
+            a.delete_note(id).await.unwrap();
             tick().await;
             b.update_note(there, "oat milk").await.unwrap();
+        } else {
+            b.update_note(there, "oat milk").await.unwrap();
+            tick().await;
+            a.delete_note(id).await.unwrap();
         }
         sync(&a, &b).await;
         assert_eq!(contents(&a).await, contents(&b).await);
-        if delete_first {
-            assert_eq!(texts(&a).await, ["oat milk"]);
-            let back = &notes(&a).await[0];
-            assert_eq!(a.reminders_for(back.id).await.unwrap().len(), 1);
-        } else {
-            assert!(notes(&b).await.is_empty());
-        }
+        assert_eq!(notes(&a).await.len(), usize::from(delete_first));
+        assert_eq!(a.reminders_for(id).await.unwrap().len(), 1);
     }
 }
 
 #[tokio::test]
-async fn deleted_notes_do_not_come_back() {
+async fn deleting_and_restoring_reach_the_other_device() {
     let (a, b, id, there) = synced_note().await;
     a.delete_note(id).await.unwrap();
     sync(&a, &b).await;
     assert!(notes(&b).await.is_empty());
-    let trash = NoteQuery::new().deleted(DeletedFilter::Only);
-    assert_eq!(b.list_notes(&trash).await.unwrap().total, 1);
-
-    assert_eq!(b.purge_deleted().await.unwrap(), 1);
+    tick().await;
+    b.restore_note(there).await.unwrap();
     sync(&a, &b).await;
-    assert_eq!(a.get_note(id).await.unwrap(), None);
-    // Not even when everything is sent again.
-    a.forget_device(&b.device_id().await.unwrap())
-        .await
-        .unwrap();
-    b.forget_device(&a.device_id().await.unwrap())
-        .await
-        .unwrap();
-    sync(&a, &b).await;
-    assert_eq!(a.get_note(id).await.unwrap(), None);
-    assert_eq!(b.get_note(there).await.unwrap(), None);
+    assert_eq!(texts(&a).await, ["milk"]);
 }
 
 #[tokio::test]
@@ -243,11 +208,12 @@ async fn going_off_is_not_a_change() {
         .add_reminder(id, start, Some(Repeat::Weekly))
         .await
         .unwrap();
+    tick().await;
     sync(&a, &b).await;
     for r in [&once, &weekly] {
         a.mark_reminder_notified(r.id, start).await.unwrap();
     }
-    assert!(pending(&a, &b, 100).await.notes.is_empty());
+    assert!(pending(&a, &b).await.notes.is_empty());
     // It still goes off on the other device, even after another change.
     a.set_note_done(id, true).await.unwrap();
     a.set_note_done(id, false).await.unwrap();
@@ -269,7 +235,7 @@ async fn going_off_is_not_a_change() {
 #[tokio::test]
 async fn refuses_other_versions_and_its_own_changes() {
     let (a, b, ..) = synced_note().await;
-    let mut changes = a.changes_since(0, 100).await.unwrap();
+    let mut changes = a.changes_since(0).await.unwrap();
     assert!(matches!(
         a.apply_changes(&changes).await,
         Err(Error::InvalidArgument(_))
@@ -279,8 +245,17 @@ async fn refuses_other_versions_and_its_own_changes() {
         b.apply_changes(&changes).await,
         Err(Error::InvalidArgument(_))
     ));
-    // A number never reached means a restored database: send everything.
-    assert_eq!(a.changes_since(9_999, 100).await.unwrap().notes.len(), 1);
+}
+
+#[tokio::test]
+async fn a_watch_note_that_arrives_late_is_sent() {
+    let (a, b, ..) = synced_note().await;
+    a.import_note("watch-1", "from the watch", 1_000)
+        .await
+        .unwrap();
+    sync(&a, &b).await;
+    assert_eq!(texts(&b).await, ["from the watch", "milk"]);
+    assert_eq!(notes(&b).await[1].modified_at, 1_000);
 }
 
 /// Random edits on both devices, with syncs that are lost, repeated or
@@ -317,12 +292,14 @@ async fn random_changes_end_up_the_same() {
                 4 => drop(db.set_note_done(note.id, !note.done).await.unwrap()),
                 5 => drop(db.delete_note(note.id).await.unwrap()),
                 6 => drop(db.restore_note(note.id).await.unwrap()),
-                7 => drop(db.purge_note(note.id).await.unwrap()),
                 8 => {
                     let at = 1_000 + next(3) as i64;
-                    db.add_reminder_from_text(note.id, at, "soon")
-                        .await
-                        .unwrap();
+                    // Like the app, never two at one time.
+                    if reminders.iter().all(|r| r.remind_at != at) {
+                        db.add_reminder_from_text(note.id, at, "soon")
+                            .await
+                            .unwrap();
+                    }
                 }
                 9 => drop(db.add_reminder(note.id, 5, Some(Repeat::Weekly)).await),
                 10 => {
@@ -338,7 +315,7 @@ async fn random_changes_end_up_the_same() {
                     }
                 }
                 _ => {
-                    let changes = pending(other, db, 1 + next(4) as u32).await;
+                    let changes = pending(other, db).await;
                     if next(3) > 0 {
                         db.apply_changes(&changes).await.unwrap();
                     }

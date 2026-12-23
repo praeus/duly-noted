@@ -7,7 +7,8 @@
 //! * Text goes by `modified_at`, done and deleted by `status_at`, so an edit
 //!   on one device does not undo "done" on the other.
 //! * An edit later than the deletion brings a note back.
-//! * Reminders: each on its own, by its `modified_at` or deletion time.
+//! * Reminders: each on its own, by its `modified_at`, which deleting changes
+//!   too.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -27,7 +28,6 @@ pub fn merge(a: &SyncNote, b: &SyncNote) -> SyncNote {
         Ordering::Equal => (a.deleted || b.deleted, a.done || b.done),
     };
     let status_at = a.status_at.max(b.status_at);
-    let (reminders, deleted_reminders) = merge_reminders(a, b);
     SyncNote {
         guid: a.guid.clone(),
         text: text.text.clone(),
@@ -36,62 +36,42 @@ pub fn merge(a: &SyncNote, b: &SyncNote) -> SyncNote {
         deleted: deleted && text.modified_at <= status_at,
         done,
         status_at,
-        reminders,
-        deleted_reminders,
+        reminders: merge_reminders(a, b),
     }
 }
 
-type Reminders = (BTreeMap<String, SyncReminder>, BTreeMap<String, i64>);
-
-fn merge_reminders(a: &SyncNote, b: &SyncNote) -> Reminders {
-    let mut deleted = a.deleted_reminders.clone();
-    for (guid, at) in &b.deleted_reminders {
-        let mine = deleted.entry(guid.clone()).or_insert(*at);
-        *mine = (*mine).max(*at);
-    }
+fn merge_reminders(a: &SyncNote, b: &SyncNote) -> BTreeMap<String, SyncReminder> {
     // On a tie `a` stays: the same change, which may since have gone off (and
     // moved on, if weekly) at different times on the two devices.
-    let mut live = a.reminders.clone();
+    let mut all = a.reminders.clone();
     for (guid, theirs) in &b.reminders {
-        match live.get(guid) {
+        match all.get(guid) {
             Some(mine) if change_key(mine) >= change_key(theirs) => {}
             _ => {
-                live.insert(guid.clone(), theirs.clone());
+                all.insert(guid.clone(), theirs.clone());
             }
         }
     }
-    live.retain(|guid, r| match deleted.get(guid) {
-        Some(at) if *at >= r.modified_at => false,
-        _ => {
-            deleted.remove(guid);
-            true
-        }
-    });
 
     // The same date written on both devices gave each its own reminder.
     let mut seen: Vec<(String, i64)> = Vec::new();
-    live.retain(|guid, r| {
-        let Some(phrase) = &r.phrase else { return true };
+    for r in all.values_mut().filter(|r| r.deleted_at.is_none()) {
+        let Some(phrase) = &r.phrase else { continue };
         let key = (phrase.clone(), r.remind_at);
         if seen.contains(&key) {
-            deleted.insert(guid.clone(), r.modified_at);
-            return false;
+            r.deleted_at = Some(r.modified_at);
+        } else {
+            seen.push(key);
         }
-        seen.push(key);
-        true
-    });
-    (live, deleted)
+    }
+    all
 }
 
-/// Orders versions of a reminder. Edits of the same millisecond are told apart
-/// by what they set, but not by the time of a weekly one, which moves on.
-fn change_key(r: &SyncReminder) -> (i64, bool, i64) {
+/// Orders versions of a reminder. Changes of the same millisecond are told
+/// apart by what they set, but not by the time of a weekly one, which moves
+/// on.
+fn change_key(r: &SyncReminder) -> (i64, bool, bool, i64) {
     let weekly = r.repeat.is_some();
-    (r.modified_at, weekly, if weekly { 0 } else { r.remind_at })
-}
-
-/// Whether a note outlives its removal on the other device, because it was
-/// changed later.
-pub fn survives(note: &SyncNote, purged: &PurgedNote) -> bool {
-    note.modified_at.max(note.status_at) > purged.purged_at
+    let at = if weekly { 0 } else { r.remind_at };
+    (r.modified_at, r.deleted_at.is_some(), weekly, at)
 }
