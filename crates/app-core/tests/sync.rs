@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use app_core::sync::{Changes, SYNC_OVERLAP_MS};
-use app_core::{DBManager, DeletedFilter, Error, LocalDBManager, Note, NoteQuery, Repeat};
+use app_core::{DBManager, DeletedFilter, Error, LocalDBManager, Note, NoteQuery, Repeat, Theme};
+use serde_json::json;
 
 const WEEK: i64 = 7 * 24 * 3_600_000;
 
@@ -252,6 +253,49 @@ async fn a_watch_note_that_arrives_late_is_sent() {
     sync(&a, &b).await;
     assert_eq!(texts(&b).await, ["from the watch", "milk"]);
     assert_eq!(notes(&b).await[1].note_changed_at, 1_000);
+}
+
+#[tokio::test]
+async fn settings_sync_by_section() {
+    let (a, b) = pair().await;
+    a.update_settings(json!({"nudge": {"times": ["18:00"]}, "llm": {"top_k": 9}}))
+        .await
+        .unwrap();
+    b.update_settings(json!({"nudge": {"times": ["07:00"]}, "suggest": {"prompt": "Hi"}}))
+        .await
+        .unwrap();
+    tick().await;
+    // Later than the nudge times on `b`, which it leaves alone.
+    a.update_settings(json!({"appearance": {"theme": "dark"}}))
+        .await
+        .unwrap();
+    sync(&a, &b).await;
+    let (on_a, on_b) = (
+        a.get_settings().await.unwrap(),
+        b.get_settings().await.unwrap(),
+    );
+    assert_eq!(on_a.nudge, on_b.nudge);
+    assert_eq!(on_b.appearance.theme, Theme::Dark);
+    assert_eq!(on_a.suggest.prompt, "Hi");
+    assert_eq!((on_a.llm.top_k, on_b.llm.top_k), (9, 40));
+
+    tick().await;
+    b.update_settings(json!({"nudge": {"times": ["06:00"]}}))
+        .await
+        .unwrap();
+    let report = a.apply_changes(&pending(&b, &a).await).await.unwrap();
+    assert!(report.settings_changed);
+    let times = a.get_settings().await.unwrap().nudge.times;
+    assert_eq!(times, ["06:00".parse().unwrap()]);
+    let report = a.apply_changes(&pending(&b, &a).await).await.unwrap();
+    assert!(!report.settings_changed);
+
+    // A reset is a change like any other.
+    tick().await;
+    a.reset_settings().await.unwrap();
+    sync(&a, &b).await;
+    let on_b = b.get_settings().await.unwrap();
+    assert_eq!((on_b.nudge, on_b.suggest), Default::default());
 }
 
 /// Random edits on both devices, with syncs that are lost, repeated or

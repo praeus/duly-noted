@@ -277,11 +277,11 @@ pub trait DBManager: Send + Sync {
     /// store the result. Fails with `InvalidArgument`, changing nothing, if the
     /// result is not valid settings.
     async fn update_settings(&self, patch: Value) -> Result<Settings>;
-    /// Forget every stored setting and return the defaults.
+    /// Put every setting back to its default and return them.
     async fn reset_settings(&self) -> Result<Settings>;
 
     // ----- sync ----------------------------------------------------------
-    // Notes and reminders only; see [`crate::sync`]. Purging is not synced:
+    // Notes, reminders and some settings; see [`crate::sync`]. Purging is not synced:
     // the other device keeps the note.
 
     /// This database's id, by which the other device knows it.
@@ -289,7 +289,7 @@ pub trait DBManager: Send + Sync {
     /// When `device`'s changes were last stored here, by its own clock, to
     /// pass to its `changes_since`; 0 if never.
     async fn last_sync(&self, device: &str) -> Result<i64>;
-    /// Notes changed here (or their reminders) since `since`, and
+    /// Notes (or their reminders) and settings changed here since `since`, and
     /// [`SYNC_OVERLAP_MS`](crate::sync::SYNC_OVERLAP_MS) before it.
     async fn changes_since(&self, since: i64) -> Result<Changes>;
     /// Merge the other device's changes into this database and remember the

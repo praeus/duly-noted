@@ -388,6 +388,14 @@ async fn databases_from_older_versions_are_upgraded() {
              INSERT INTO note (text, created_at, modified_at, deleted)
                  VALUES ('old trash', 1, 2, 1);
              INSERT INTO reminder (note_id, remind_at, created_at) VALUES (1, 5, 1);
+             CREATE TABLE setting (
+                 key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL,
+                 updated_at INTEGER NOT NULL);
+             INSERT INTO setting (key, value, updated_at) VALUES
+                 ('appearance', '{\"theme\":\"dark\"}', 7),
+                 ('nudge', '{\"enabled\":true,\"quiet_hours\":72,\"times\":[\"10:00\"]}', 7),
+                 ('reminders', '{\"from_text\":true,\"default_time\":\"09:00\"}', 7),
+                 ('llm', '{\"suggest_prompt\":\"Be kind.\",\"top_k\":9}', 7);
              PRAGMA user_version = 1;",
         )
         .await
@@ -404,8 +412,16 @@ async fn databases_from_older_versions_are_upgraded() {
     assert_eq!(found.phrase.as_deref(), Some("tomorrow"));
     assert_eq!(db.add_reminder(1, 5, None).await.unwrap().repeat, None);
 
-    // Notes and reminders from before sync can be synced.
+    // The Suggest prompt moved out of `llm`.
+    let settings = db.get_settings().await.unwrap();
+    assert_eq!(settings.suggest.prompt, "Be kind.");
+    assert_eq!(settings.llm.top_k, 9);
+
+    // Notes and reminders from before sync can be synced, and the settings
+    // that were changed from their defaults.
     let changes = db.changes_since(0).await.unwrap();
+    let sections: Vec<_> = changes.settings.keys().collect();
+    assert_eq!(sections, ["appearance", "suggest"]);
     assert_eq!(changes.notes[1].deleted_at, Some(2));
     assert_eq!(db.list_notes(&NoteQuery::new()).await.unwrap().total, 1);
     let old = &changes.notes[0];

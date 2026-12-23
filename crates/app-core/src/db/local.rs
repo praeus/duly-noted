@@ -143,6 +143,22 @@ UPDATE reminder SET modified_at = created_at,
 CREATE UNIQUE INDEX reminder_guid_idx ON reminder(guid);
 -- Deleted reminders stay, so that the deletion can be synced.
 ALTER TABLE reminder ADD COLUMN deleted_at INTEGER;
+
+-- The Suggest prompt gets its own section: it is synced, the rest of llm not.
+INSERT INTO setting (key, value, updated_at)
+SELECT 'suggest', json_object('prompt', json_extract(value, '$.suggest_prompt')), updated_at
+FROM setting WHERE key = 'llm' AND json_extract(value, '$.suggest_prompt') IS NOT NULL;
+UPDATE setting SET value = json_remove(value, '$.suggest_prompt') WHERE key = 'llm';
+-- Until now, saving one setting stored and dated them all. Forget those left at
+-- their defaults, so that they do not replace ones chosen on the other device.
+DELETE FROM setting WHERE
+    (key = 'appearance' AND json_extract(value, '$.theme') = 'system')
+    OR (key = 'nudge' AND json_extract(value, '$.enabled') = 1
+        AND json_extract(value, '$.times') = '["10:00"]'
+        AND json_extract(value, '$.quiet_hours') = 72)
+    OR (key = 'reminders' AND json_extract(value, '$.from_text') = 1
+        AND json_extract(value, '$.default_time') = '09:00')
+    OR (key = 'suggest' AND json_extract(value, '$.prompt') = 'You help the user keep notes. Given some of their recent notes, write one new short note they would find useful: a follow-up, a next step, or a connection between notes. Reply with the note text only.');
 "#,
 ];
 
@@ -723,33 +739,27 @@ impl DBManager for LocalDBManager {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let mut merged = serde_json::to_value(load_settings(&tx).await?)?;
+        let old = load_settings(&tx).await?;
+        let mut merged = serde_json::to_value(&old)?;
         json_patch::merge(&mut merged, &patch);
         let mut settings: Settings = serde_json::from_value(merged)
             .map_err(|e| Error::InvalidArgument(format!("invalid settings: {e}")))?;
         settings.validate()?;
 
-        let Value::Object(sections) = serde_json::to_value(&settings)? else {
-            unreachable!("Settings serializes as an object");
-        };
-        let now = now_ms();
-        for (key, value) in sections {
-            tx.execute(
-                "INSERT INTO setting (key, value, updated_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                                                updated_at = excluded.updated_at",
-                params![key, serde_json::to_string(&value)?, now],
-            )
-            .await?;
-        }
+        save_settings(&tx, &old, &settings).await?;
         tx.commit().await?;
         Ok(settings)
     }
 
     async fn reset_settings(&self) -> Result<Settings> {
         let conn = self.conn.lock().await;
-        conn.execute("DELETE FROM setting", ()).await?;
-        Ok(Settings::default())
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let settings = Settings::default();
+        save_settings(&tx, &load_settings(&tx).await?, &settings).await?;
+        tx.commit().await?;
+        Ok(settings)
     }
 
     // ----- sync ----------------------------------------------------------
@@ -803,12 +813,30 @@ async fn load_settings(conn: &Connection) -> Result<Settings> {
         transcription: section(&mut stored, "transcription"),
         nudge: section(&mut stored, "nudge"),
         reminders: section(&mut stored, "reminders"),
+        suggest: section(&mut stored, "suggest"),
     };
     if let Err(e) = settings.validate() {
         tracing::warn!("stored settings are invalid ({e}); using the defaults");
         settings = Settings::default();
     }
     Ok(settings)
+}
+
+/// Store the sections of `new` that differ from `old`. The others keep their
+/// date, so that saving one setting does not make them win a sync.
+async fn save_settings(conn: &Connection, old: &Settings, new: &Settings) -> Result<()> {
+    let old = serde_json::to_value(old)?;
+    let new = serde_json::to_value(new)?;
+    for key in Settings::SECTIONS {
+        if new[key] != old[key] {
+            // After the change it replaces, even if that came from a device
+            // whose clock is ahead.
+            let last = sync::find_setting(conn, key).await?;
+            let now = last.map_or(now_ms(), |s| now_ms().max(s.updated_at + 1));
+            sync::store_setting(conn, key, &new[key], now).await?;
+        }
+    }
+    Ok(())
 }
 
 fn section<T: DeserializeOwned + Default>(stored: &mut Map<String, Value>, key: &str) -> T {

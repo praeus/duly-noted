@@ -104,10 +104,11 @@ field, stored one row per section:
 | Section | Fields |
 |---|---|
 | `appearance` | `theme` (`system`, `light`, `dark`) |
-| `llm` | `enabled`, `model` (a preset id or `custom`), `custom_model` (GGUF URL or absolute path), `suggest_prompt`, `temperature`, `max_tokens`, `sample_size`, `sample_window` |
+| `llm` | `enabled`, `model` (a preset id or `custom`), `custom_model` (GGUF URL or absolute path), `temperature`, `max_tokens`, `sample_size`, `sample_window` |
 | `transcription` | `enabled`, `language` (`auto`, `en`, `zh`, `ja`, `ko`, `yue`), `use_itn` |
 | `nudge` | `enabled`, `times` (`["HH:MM", ...]`, local), `quiet_hours` |
 | `reminders` | `from_text` (add reminders for dates written in notes), `default_time` (`"HH:MM"`, for a date without a time) |
+| `suggest` | `prompt` (the system prompt for Suggest) |
 
 `get_settings`, `update_settings(patch)` (JSON Merge Patch: `null` restores a
 default; the result is validated and nothing changes if it is invalid) and
@@ -131,7 +132,7 @@ Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
 | `llama-3.2-3b` | 2.0 GB | Recent phones and laptops |
 | `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
 
-**Sync** (notes and reminders, between two devices; the connection itself is
+**Sync** (notes, reminders and settings, between two devices; the connection itself is
 still to come). `changes_since(time)` returns what changed here,
 `apply_changes` merges it on the other device, and `last_sync(device)` is the
 time to ask from next. Across devices, notes and reminders go by `guid`;
@@ -141,6 +142,8 @@ the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
   marking done, deleting and restoring all set it.
 - Reminders: each on its own. Going off is not a change, so they go off on
   both devices.
+- Settings: each section on its own, by the date it last changed. `llm` and
+  `transcription` stay per device.
 - Deleted reminders stay in the table with a `deleted_at`, so the deletion
   syncs. Purging a note does not sync.
 

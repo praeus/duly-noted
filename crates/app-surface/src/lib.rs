@@ -31,7 +31,8 @@ pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};
 pub use manager::Manager;
 pub use settings::{
     AppearanceSettings, LlmSettings, ModelPreset, ModelSource, NudgeSettings, ReminderSettings,
-    Settings, Theme, TimeOfDay, TranscriptionSettings, DEFAULT_MODEL, MODEL_PRESETS,
+    Settings, SuggestSettings, Theme, TimeOfDay, TranscriptionSettings, DEFAULT_MODEL,
+    MODEL_PRESETS,
 };
 pub use status::ModelStatus;
 pub use transcription::{AudioClip, Transcript, TranscriptionManager, UnavailableTranscriber};

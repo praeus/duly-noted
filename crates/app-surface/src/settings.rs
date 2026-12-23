@@ -18,12 +18,23 @@ pub struct Settings {
     pub transcription: TranscriptionSettings,
     pub nudge: NudgeSettings,
     pub reminders: ReminderSettings,
+    pub suggest: SuggestSettings,
 }
 
 impl Settings {
     /// Names of the top-level sections, as stored.
-    pub const SECTIONS: [&'static str; 5] =
-        ["appearance", "llm", "transcription", "nudge", "reminders"];
+    pub const SECTIONS: [&'static str; 6] = [
+        "appearance",
+        "llm",
+        "transcription",
+        "nudge",
+        "reminders",
+        "suggest",
+    ];
+
+    /// The sections that are the same on paired devices. The models are not:
+    /// what suits a desktop may be too much for a phone.
+    pub const SYNCED: [&'static str; 4] = ["appearance", "nudge", "reminders", "suggest"];
 
     /// Check every value, and put the nudge times in order without
     /// duplicates. Fails with `InvalidArgument` naming the first bad field.
@@ -62,8 +73,6 @@ pub struct LlmSettings {
     /// With `model` set to `custom`: a GGUF file to use, as an http(s) URL
     /// (downloaded once) or an absolute path on this device.
     pub custom_model: Option<String>,
-    /// System prompt for Suggest.
-    pub suggest_prompt: String,
     /// 0 is deterministic; higher is more varied. 0 to 2.
     pub temperature: f32,
     /// Longest suggestion, in tokens. 1 to 4096.
@@ -96,10 +105,6 @@ impl Default for LlmSettings {
             enabled: true,
             model: DEFAULT_MODEL.into(),
             custom_model: None,
-            suggest_prompt: "You help the user keep notes. Given some of their recent notes, \
-                write one new short note they would find useful: a follow-up, a next step, \
-                or a connection between notes. Reply with the note text only."
-                .into(),
             temperature: 1.0,
             max_tokens: 160,
             top_k: 40,
@@ -264,6 +269,25 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         file_name: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
     },
 ];
+
+/// What to ask of the language model for Suggest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuggestSettings {
+    /// The system prompt.
+    pub prompt: String,
+}
+
+impl Default for SuggestSettings {
+    fn default() -> Self {
+        Self {
+            prompt: "You help the user keep notes. Given some of their recent notes, \
+                write one new short note they would find useful: a follow-up, a next step, \
+                or a connection between notes. Reply with the note text only."
+                .into(),
+        }
+    }
+}
 
 /// Speech to text behind Transcribe.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

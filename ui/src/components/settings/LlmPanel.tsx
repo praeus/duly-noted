@@ -1,14 +1,11 @@
 import { useEffect, useState } from "react";
 import { useCommitOnLeave } from "../../hooks/useCommitOnLeave";
-import type { LlmSettings, SettingsPatch } from "../../lib/api";
+import type { LlmSettings, Settings, SettingsPatch } from "../../lib/api";
 import { Panel } from "../Panel";
 import { NumberField } from "./NumberField";
 
-type LlmPatch = NonNullable<SettingsPatch["llm"]>;
-
-/** Fields this panel sets; Reset puts them back to their defaults. */
+/** Fields of `llm` this panel sets; Reset puts them back to their defaults. */
 const ADVANCED: (keyof LlmSettings)[] = [
-  "suggest_prompt",
   "sample_size",
   "sample_window",
   "temperature",
@@ -22,26 +19,27 @@ const ADVANCED: (keyof LlmSettings)[] = [
 
 /** The Suggest prompt and every setting of the language model. */
 export function LlmPanel({
-  llm,
+  settings: { llm, suggest },
   update,
   onBack,
 }: {
-  llm: LlmSettings;
-  update: (patch: LlmPatch) => void;
+  settings: Settings;
+  update: (patch: SettingsPatch) => void;
   onBack: () => void;
 }) {
-  const [prompt, setPrompt] = useState(llm.suggest_prompt);
+  const [prompt, setPrompt] = useState(suggest.prompt);
 
-  useEffect(() => setPrompt(llm.suggest_prompt), [llm.suggest_prompt]);
+  useEffect(() => setPrompt(suggest.prompt), [suggest.prompt]);
 
   const savePrompt = () => {
     const text = prompt.trim();
-    if (text === "") setPrompt(llm.suggest_prompt);
-    else if (text !== llm.suggest_prompt) update({ suggest_prompt: text });
+    if (text === "") setPrompt(suggest.prompt);
+    else if (text !== suggest.prompt) update({ suggest: { prompt: text } });
   };
   useCommitOnLeave(savePrompt);
 
-  const number = (field: keyof LlmSettings) => (value: number | null) => update({ [field]: value });
+  const number = (field: keyof LlmSettings) => (value: number | null) => 
+    update({ llm: { [field]: value } });
 
   return (
     <Panel onBack={onBack}>
@@ -128,7 +126,15 @@ export function LlmPanel({
       />
 
       <div className="setting">
-        <button type="button" onClick={() => update(Object.fromEntries(ADVANCED.map((f) => [f, null])))}>
+        <button
+          type="button"
+          onClick={() =>
+            update({
+              llm: Object.fromEntries(ADVANCED.map((f) => [f, null])),
+              suggest: { prompt: null },
+            })
+          }
+        >
           Reset to defaults
         </button>
       </div>

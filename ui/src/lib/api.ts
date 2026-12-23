@@ -56,8 +56,6 @@ export interface LlmSettings {
   /** A preset id, or "custom" for `custom_model`. */
   model: string;
   custom_model: string | null;
-  /** System prompt for Suggest. */
-  suggest_prompt: string;
   /** 0 to 2. */
   temperature: number;
   /** 1 to 4096. */
@@ -85,6 +83,8 @@ export interface Settings {
   nudge: { times: TimeOfDay[] };
   /** Reminders from dates and times written in notes. */
   reminders: { from_text: boolean; default_time: TimeOfDay };
+  /** The system prompt for Suggest. */
+  suggest: { prompt: string };
 }
 
 /** A JSON Merge Patch of the settings: null puts a value back to its default. */

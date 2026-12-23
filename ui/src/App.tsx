@@ -51,7 +51,7 @@ export function App() {
         />
       )}
       {panel?.kind === "llm" && settings && (
-        <LlmPanel llm={settings.llm} update={(llm) => update({ llm })} onBack={close} />
+        <LlmPanel settings={settings} update={update} onBack={close} />
       )}
     </>
   );

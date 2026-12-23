@@ -1,4 +1,5 @@
-//! What two paired devices send each other to keep their notes the same.
+//! What two paired devices send each other to keep their notes, and the
+//! settings in [`Settings::SYNCED`](crate::Settings::SYNCED), the same.
 //!
 //! A device asks the other for everything changed since they last synced
 //! ([`DBManager::last_sync`]), gets it as [`Changes`], and merges it with
@@ -10,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::Repeat;
 
@@ -52,6 +54,14 @@ pub struct SyncReminder {
     pub repeat: Option<Repeat>,
 }
 
+/// One section of the settings. Times are Unix milliseconds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SyncSetting {
+    pub value: Value,
+    /// Last change: the later one wins.
+    pub updated_at: i64,
+}
+
 /// One device's changes since some time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Changes {
@@ -60,6 +70,8 @@ pub struct Changes {
     /// The sending device's id.
     pub from: String,
     pub notes: Vec<SyncNote>,
+    /// By section name.
+    pub settings: BTreeMap<String, SyncSetting>,
     /// When these were collected, by the sender's clock: what to ask from
     /// next time.
     pub at: i64,
@@ -70,4 +82,6 @@ pub struct Changes {
 pub struct SyncReport {
     /// Notes added or changed here.
     pub changed: u32,
+    /// Whether any settings changed here.
+    pub settings_changed: bool,
 }

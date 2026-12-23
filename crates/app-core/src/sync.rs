@@ -7,6 +7,7 @@
 //! * A note as a whole goes by its `modified_at`, which changing the text,
 //!   marking it done, deleting and restoring all set.
 //! * Reminders go one by one, each by its own `modified_at`.
+//! * Settings go by section, each by its `updated_at`.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +26,12 @@ pub fn merge(a: &SyncNote, b: &SyncNote) -> SyncNote {
         reminders: merge_reminders(a, b),
         ..latest.clone()
     }
+}
+
+/// Whether the setting `theirs` replaces `ours`.
+pub fn replaces(theirs: &SyncSetting, ours: &SyncSetting) -> bool {
+    let key = |s: &SyncSetting| (s.updated_at, s.value.to_string());
+    key(theirs) > key(ours)
 }
 
 fn merge_reminders(a: &SyncNote, b: &SyncNote) -> BTreeMap<String, SyncReminder> {
