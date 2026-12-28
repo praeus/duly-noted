@@ -180,19 +180,22 @@ impl LocalManager {
 }
 
 /// Every model file the LLM may have downloaded into `dir` (also custom
-/// downloads), and their unfinished `.part` downloads, except `keep` and its
-/// downloads.
+/// downloads), and their unfinished `.part` downloads, except `keep` and, while
+/// it is not complete, its download.
 #[cfg(feature = "llm")]
 fn downloaded_llm_files(dir: &Path, keep: Option<&str>) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
+    let complete = keep.is_some_and(|k| dir.join(k).is_file());
     entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
             let file_name = p.file_name().unwrap_or_default().to_string_lossy();
-            if keep.is_some_and(|k| file_name == k || file_name.starts_with(&format!("{k}."))) {
+            if keep.is_some_and(|k| {
+                file_name == k || !complete && file_name.starts_with(&format!("{k}."))
+            }) {
                 return false;
             }
             let name = file_name.to_lowercase();

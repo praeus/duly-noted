@@ -208,7 +208,7 @@ async fn turned_off_services_delete_their_models() {
 }
 
 /// Switching models deletes the other downloaded models, keeping the one in
-/// use and its download.
+/// use and its unfinished download.
 #[cfg(feature = "llm")]
 #[tokio::test]
 async fn switching_models_deletes_the_others() {
@@ -251,9 +251,11 @@ async fn switching_models_deletes_the_others() {
     assert!(gone(models.join("old.gguf")).await);
     assert!(gone(models.join(second)).await);
     assert!(models.join(first).exists());
-    assert!(models.join(&first_part).exists());
+    // Left over: the model is complete.
+    assert!(gone(models.join(&first_part)).await);
 
-    std::fs::write(models.join(second), b"x").unwrap();
+    let second_part = format!("{second}.0123abcd.part");
+    std::fs::write(models.join(&second_part), b"x").unwrap();
     manager
         .db()
         .update_settings(json!({"llm": {"model": "gemma-3-1b"}}))
@@ -261,8 +263,7 @@ async fn switching_models_deletes_the_others() {
         .unwrap();
     manager.apply_settings().await.unwrap();
     assert!(gone(models.join(first)).await);
-    assert!(gone(models.join(&first_part)).await);
-    assert!(models.join(second).exists());
+    assert!(models.join(&second_part).exists());
     assert!(models.join("keep.txt").exists());
 }
 

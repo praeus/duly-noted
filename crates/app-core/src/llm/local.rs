@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch, Notify};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{GenerateOptions, LLMManager, TokenStream};
-use crate::models::{ensure_files, initial_status, wait_ready};
+use crate::models::{ensure_files, initial_status, load_on_use, wait_ready};
 use crate::{Error, ModelFile, ModelStatus, Result};
 
 const SERVICE: &str = "llm";
@@ -82,7 +82,7 @@ struct Request {
 pub struct LocalLLMManager {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<ModelStatus>,
-    /// Starts a download that waits for first use.
+    /// Starts a download that waits for first use, or retries after a failure.
     use_now: Arc<Notify>,
     task: tokio::task::AbortHandle,
 }
@@ -120,8 +120,7 @@ impl LLMManager for LocalLLMManager {
     }
 
     async fn wait_ready(&self) -> Result<()> {
-        self.use_now.notify_one();
-        wait_ready(self.status.clone(), SERVICE).await
+        wait_ready(self.status.clone(), &self.use_now, SERVICE).await
     }
 
     async fn prompt_stream(&self, prompt: &str, options: GenerateOptions) -> Result<TokenStream> {
@@ -155,31 +154,15 @@ async fn run(
     mut requests: mpsc::Receiver<Request>,
     use_now: Arc<Notify>,
 ) {
-    // Not downloaded: wait for first use.
-    let mut first = None;
-    if *status.borrow() == ModelStatus::NotDownloaded {
-        tokio::select! {
-            request = requests.recv() => match request {
-                Some(request) => first = Some(request),
-                None => return,
-            },
-            _ = use_now.notified() => {}
-        }
-    }
-    let model = match load(&config, &status).await {
-        Ok(model) => {
-            status.send_replace(ModelStatus::Ready);
-            Ok(Arc::new(model))
-        }
-        Err(e) => {
-            tracing::error!("llm failed to load: {e}");
-            status.send_replace(ModelStatus::Failed {
-                error: e.to_string(),
-            });
-            Err(e.to_string())
-        }
+    let load = || load(&config, &status);
+    let fail = |request: Request, e| {
+        let _ = request.out.try_send(Err(e));
     };
-    let config = Arc::new(config);
+    let Some((model, mut first)) = load_on_use(&status, &mut requests, &use_now, load, fail).await
+    else {
+        return;
+    };
+    let (model, config) = (Arc::new(model), Arc::new(config));
     loop {
         let request = match first.take() {
             Some(request) => request,
@@ -188,25 +171,15 @@ async fn run(
                 None => break,
             },
         };
-        match &model {
-            Ok(model) => {
-                let (model, config) = (model.clone(), config.clone());
-                // Await each generation before taking the next request.
-                let _ = tokio::task::spawn_blocking(move || {
-                    let out = request.out.clone();
-                    if let Err(e) = generate(&model, &config, request) {
-                        let _ = out.blocking_send(Err(e));
-                    }
-                })
-                .await;
+        let (model, config) = (model.clone(), config.clone());
+        // Await each generation before taking the next request.
+        let _ = tokio::task::spawn_blocking(move || {
+            let out = request.out.clone();
+            if let Err(e) = generate(&model, &config, request) {
+                let _ = out.blocking_send(Err(e));
             }
-            Err(e) => {
-                let _ = request
-                    .out
-                    .send(Err(Error::ModelUnavailable(e.clone())))
-                    .await;
-            }
-        }
+        })
+        .await;
     }
 }
 
