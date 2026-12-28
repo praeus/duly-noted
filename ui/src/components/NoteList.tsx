@@ -1,12 +1,14 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { deleteNote, setNoteDone, type Note, type NoteId } from "../lib/api";
 import { formatDate } from "../lib/format";
 import { useNoteList } from "../hooks/useNoteList";
-import { CheckIcon, CloseIcon } from "./Icons";
+import { CheckIcon, CloseIcon, SearchIcon } from "./Icons";
 import { useToast } from "./Toast";
 
-/** Search box and the notes, newest first, loading more on scroll. */
+/** The notes, newest first, loading more on scroll. The header's magnifying glass shows the search box. */
 export function NoteList({ reloadKey, onOpen }: { reloadKey: number; onOpen: (id: NoteId) => void }) {
+  const [searching, setSearching] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
   const [input, setInput] = useState("");
   const [search, setSearch] = useState("");
 
@@ -18,16 +20,41 @@ export function NoteList({ reloadKey, onOpen }: { reloadKey: number; onOpen: (id
 
   const { notes, empty, sentinel, replace, remove } = useNoteList(search, reloadKey);
 
+  // Closing the search box brings back the full list.
+  const closeSearch = () => {
+    setSearching(false);
+    setInput("");
+    setSearch("");
+    toggle.current?.focus();
+  };
+
   return (
     <>
-      <input
-        id="search"
-        type="search"
-        placeholder="Search"
-        aria-label="Search notes"
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-      />
+      <header className="notes-header">
+        {searching ? (
+          <input
+            id="search"
+            type="search"
+            placeholder="Search"
+            aria-label="Search notes"
+            autoFocus
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && closeSearch()}
+          />
+        ) : (
+          <h2>Notes</h2>
+        )}
+        <button
+          ref={toggle}
+          type="button"
+          className="icon"
+          aria-label={searching ? "Close search" : "Search notes"}
+          onClick={searching ? closeSearch : () => setSearching(true)}
+        >
+          {searching ? <CloseIcon /> : <SearchIcon />}
+        </button>
+      </header>
       <ul className="notes">
         {notes.map((note) => (
           <NoteItem
