@@ -3,7 +3,7 @@ import { modelStatus, type ModelStatus, type StatusCommand } from "../lib/api";
 
 /**
  * Poll a model's status every `intervalMs` while `active`, stopping once it
- * is ready or has failed. `restartKey` starts polling again (after a change
+ * is ready (using a model that failed tries again, so that can change). `restartKey` starts polling again (after a change
  * of model, say).
  */
 export function useModelStatus(
@@ -28,7 +28,7 @@ export function useModelStatus(
       }
       if (stopped) return;
       setStatus(s);
-      if (s.state !== "ready" && s.state !== "failed") timer = window.setTimeout(poll, intervalMs);
+      if (s.state !== "ready") timer = window.setTimeout(poll, intervalMs);
     };
     poll();
     return () => {

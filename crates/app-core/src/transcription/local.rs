@@ -13,7 +13,7 @@ use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceM
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use super::{AudioClip, Transcript, TranscriptionManager};
-use crate::models::{ensure_files, initial_status, wait_ready};
+use crate::models::{ensure_files, initial_status, load_on_use, wait_ready};
 use crate::{Error, ModelFile, ModelStatus, Result};
 
 const SERVICE: &str = "transcription";
@@ -64,7 +64,7 @@ struct Request {
 pub struct LocalTranscriptionManager {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<ModelStatus>,
-    /// Starts a download that waits for first use.
+    /// Starts a download that waits for first use, or retries after a failure.
     use_now: Arc<Notify>,
     task: tokio::task::AbortHandle,
 }
@@ -105,8 +105,7 @@ impl TranscriptionManager for LocalTranscriptionManager {
     }
 
     async fn wait_ready(&self) -> Result<()> {
-        self.use_now.notify_one();
-        wait_ready(self.status.clone(), SERVICE).await
+        wait_ready(self.status.clone(), &self.use_now, SERVICE).await
     }
 
     async fn transcribe(&self, clip: AudioClip) -> Result<Transcript> {
@@ -128,30 +127,16 @@ async fn run(
     mut requests: mpsc::Receiver<Request>,
     use_now: Arc<Notify>,
 ) {
-    // Not downloaded: wait for first use.
-    let mut first = None;
-    if *status.borrow() == ModelStatus::NotDownloaded {
-        tokio::select! {
-            request = requests.recv() => match request {
-                Some(request) => first = Some(request),
-                None => return,
-            },
-            _ = use_now.notified() => {}
-        }
-    }
-    let recognizer = match load(&config, &status).await {
-        Ok(recognizer) => {
-            status.send_replace(ModelStatus::Ready);
-            Ok(Arc::new(recognizer))
-        }
-        Err(e) => {
-            tracing::error!("transcriber failed to load: {e}");
-            status.send_replace(ModelStatus::Failed {
-                error: e.to_string(),
-            });
-            Err(e.to_string())
-        }
+    let load = || load(&config, &status);
+    let fail = |request: Request, e| {
+        let _ = request.reply.send(Err(e));
     };
+    let Some((recognizer, mut first)) =
+        load_on_use(&status, &mut requests, &use_now, load, fail).await
+    else {
+        return;
+    };
+    let recognizer = Arc::new(recognizer);
     loop {
         let Request { clip, reply } = match first.take() {
             Some(request) => request,
@@ -160,15 +145,10 @@ async fn run(
                 None => break,
             },
         };
-        let result = match &recognizer {
-            Ok(recognizer) => {
-                let recognizer = recognizer.clone();
-                tokio::task::spawn_blocking(move || transcribe(&recognizer, clip))
-                    .await
-                    .unwrap_or_else(|e| Err(Error::Transcription(e.to_string())))
-            }
-            Err(e) => Err(Error::ModelUnavailable(e.clone())),
-        };
+        let recognizer = recognizer.clone();
+        let result = tokio::task::spawn_blocking(move || transcribe(&recognizer, clip))
+            .await
+            .unwrap_or_else(|e| Err(Error::Transcription(e.to_string())));
         let _ = reply.send(result);
     }
 }

@@ -152,11 +152,12 @@ the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
 `prompt(text, options) -> String` and `prompt_stream(text, options) ->
 Stream<String>` (dropping the stream stops generation). `GenerateOptions` has
 system prompt, max tokens, temperature/top-k/top-p, seed, and `raw` to skip the
-chat template. On start a tokio task downloads the model if needed
-(Qwen2.5-0.5B-Instruct Q4_K_M, ~490 MB), loads it on the blocking pool, then
-serves queued requests one at a time. `status()` reports
+chat template. A tokio task loads the model (Qwen2.5-0.5B-Instruct Q4_K_M,
+~490 MB) on the blocking pool, downloading it on first use, then serves queued
+requests one at a time. `status()` reports
 pending/downloading (with progress)/loading/ready/failed; requests made
-before the model is ready wait for it.
+before the model is ready wait for it. After a failure the next request tries
+again, and an interrupted download continues where it stopped.
 
 ### TranscriptionManager
 
