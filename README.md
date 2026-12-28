@@ -37,6 +37,8 @@ src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`), plus
                       the watch listener service (WatchListenerService.kt)
   src/watch.rs        notes from the watch, called from Kotlin through JNI
+  src/downloads.rs    model download progress for ModelDownloadService.kt, which
+                      keeps downloads running in the background on Android
 wear/                 Wear OS watch app (Kotlin, Compose; its own Gradle build)
 ui/                   frontend: React + TypeScript, built by Vite (vite.config.ts)
   src/lib/            typed wrappers for the Tauri commands, formatting, audio recorder
@@ -168,7 +170,10 @@ with SenseVoice int8 (~240 MB, zh/en/ja/ko/yue). SenseVoice is an offline
 model, so there is no streaming; sherpa-onnx's VAD could chunk live audio
 into clips if that is needed later.
 
-Models are stored under `<app data dir>/models`.
+Models are stored under `<app data dir>/models`. On Android a foreground
+service with a progress notification runs while one downloads: without it,
+Android closes the app's connections once the screen is off or another app is
+open. It can only start while the app is open.
 
 ## Notifications
 
