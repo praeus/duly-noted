@@ -3,6 +3,9 @@
 //! another device (see `sync.rs`).
 
 mod commands;
+// Only the Android build calls into it (from the download service).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod downloads;
 mod notify;
 mod sync;
 #[cfg(desktop)]

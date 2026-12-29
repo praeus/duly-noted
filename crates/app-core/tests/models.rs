@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use app_core::models::ensure_files;
+use app_core::models::{downloads, ensure_files};
 use app_core::{ModelFile, ModelStatus};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -163,4 +163,31 @@ async fn simultaneous_downloads_share_one() {
     assert_eq!(a.unwrap(), data());
     assert_eq!(b.unwrap(), data());
     assert_eq!(*starts.lock().unwrap(), [0]);
+}
+
+#[tokio::test]
+async fn download_is_listed_until_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    // A length no other test uses: they run in the same process.
+    let data = vec![7; 123_456];
+    let server = Server {
+        ranges: true,
+        cut_after: 100_000,
+        cuts: 1,
+    };
+    let (url, _) = serve(data.clone(), server).await;
+    let mut listed = downloads();
+    let is_ours = |d: &app_core::models::Download| d.total == Some(123_456);
+    let path = dir.path().to_owned();
+    let task = tokio::spawn(async move { download(&url, &path).await });
+    listed
+        .wait_for(|all| all.iter().any(is_ours))
+        .await
+        .unwrap();
+    // Cut off by now, and still listed while it waits to continue.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!task.is_finished());
+    assert!(listed.borrow().iter().any(is_ours));
+    assert_eq!(task.await.unwrap().unwrap(), data);
+    assert!(!listed.borrow().iter().any(is_ours));
 }
