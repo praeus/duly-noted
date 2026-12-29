@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">"Duly Noted"</string>
     <string name="main_activity_title">"Duly Noted"</string>
+    <string name="downloads_channel">Model downloads</string>
+    <string name="downloading_model">Downloading model</string>
 </resources>

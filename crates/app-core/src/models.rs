@@ -4,6 +4,7 @@ use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::io::Seek;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use futures::{FutureExt, StreamExt};
@@ -54,6 +55,56 @@ pub(crate) fn initial_status(files: &[ModelFile], dir: &Path) -> ModelStatus {
     }
 }
 
+/// The downloads under way in this process.
+static DOWNLOADS: LazyLock<watch::Sender<Vec<Download>>> =
+    LazyLock::new(|| watch::Sender::new(Vec::new()));
+
+/// Follow the downloads under way, of any model: Android needs to know to
+/// keep them running in the background. One counts until it is finished or
+/// given up, also while it waits for the network.
+pub fn downloads() -> watch::Receiver<Vec<Download>> {
+    DOWNLOADS.subscribe()
+}
+
+/// How far a model's download is, in bytes of its current file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Download {
+    id: uuid::Uuid,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
+/// Lists a download in [`downloads`] until dropped.
+struct Listed(uuid::Uuid);
+
+impl Listed {
+    fn new() -> Self {
+        let id = uuid::Uuid::new_v4();
+        DOWNLOADS.send_modify(|all| {
+            all.push(Download {
+                id,
+                downloaded: 0,
+                total: None,
+            })
+        });
+        Self(id)
+    }
+
+    fn report(&self, downloaded: u64, total: Option<u64>) {
+        DOWNLOADS.send_modify(|all| {
+            if let Some(d) = all.iter_mut().find(|d| d.id == self.0) {
+                (d.downloaded, d.total) = (downloaded, total);
+            }
+        });
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        DOWNLOADS.send_modify(|all| all.retain(|d| d.id != self.0));
+    }
+}
+
 /// Make sure every file is in `dir`, downloading the missing ones, and return
 /// their paths in the same order. Progress is reported through `status`.
 pub async fn ensure_files(
@@ -61,7 +112,12 @@ pub async fn ensure_files(
     dir: &Path,
     status: &watch::Sender<ModelStatus>,
 ) -> Result<Vec<PathBuf>> {
+    if files_present(files, dir) {
+        return Ok(files.iter().map(|f| dir.join(&f.file_name)).collect());
+    }
     tokio::fs::create_dir_all(dir).await?;
+    // One entry for all files, so there is no gap between them.
+    let listed = Listed::new();
     let client = reqwest::Client::builder()
         .user_agent(concat!("app-core/", env!("CARGO_PKG_VERSION")))
         // Notice a connection that went dead without being closed.
@@ -71,7 +127,7 @@ pub async fn ensure_files(
         .map_err(|e| Error::Download(e.to_string()))?;
     let mut paths = Vec::with_capacity(files.len());
     for file in files {
-        paths.push(ensure_file(&client, file, dir, status).await?);
+        paths.push(ensure_file(&client, file, dir, status, &listed).await?);
     }
     Ok(paths)
 }
@@ -81,6 +137,7 @@ async fn ensure_file(
     file: &ModelFile,
     dir: &Path,
     status: &watch::Sender<ModelStatus>,
+    listed: &Listed,
 ) -> Result<PathBuf> {
     let dest = dir.join(&file.file_name);
     if tokio::fs::try_exists(&dest).await? {
@@ -125,7 +182,7 @@ async fn ensure_file(
     let mut retries = 0;
     loop {
         let before = out.metadata().await?.len();
-        let error = match fetch(client, file, &mut out, status).await {
+        let error = match fetch(client, file, &mut out, status, listed).await {
             Ok(()) => break,
             Err(FetchError::Fatal(e)) => return Err(e),
             Err(FetchError::Interrupted(e)) => e,
@@ -186,6 +243,7 @@ async fn fetch(
     file: &ModelFile,
     out: &mut tokio::fs::File,
     status: &watch::Sender<ModelStatus>,
+    listed: &Listed,
 ) -> std::result::Result<(), FetchError> {
     let failed = |e: &reqwest::Error| Error::Download(format!("{}: {}", file.url, with_causes(e)));
     let mut downloaded = out.metadata().await?.len();
@@ -240,6 +298,7 @@ async fn fetch(
     };
 
     let report = |downloaded| {
+        listed.report(downloaded, total);
         status.send_replace(ModelStatus::Downloading {
             file: file.file_name.clone(),
             downloaded,

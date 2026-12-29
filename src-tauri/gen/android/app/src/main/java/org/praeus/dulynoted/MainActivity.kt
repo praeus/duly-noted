@@ -8,5 +8,6 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     WatchListenerService.importPending(this)
+    ModelDownloadService.follow(this)
   }
 }
