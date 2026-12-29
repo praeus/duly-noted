@@ -793,6 +793,12 @@ impl DBManager for LocalDBManager {
         tx.commit().await?;
         Ok(report)
     }
+
+    async fn forget_last_sync(&self) -> Result<()> {
+        let conn = self.conn.lock().await;
+        conn.execute("DELETE FROM sync_peer", ()).await?;
+        Ok(())
+    }
 }
 
 /// The stored settings. A section that no longer parses (say, written by a

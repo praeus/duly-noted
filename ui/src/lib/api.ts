@@ -188,11 +188,36 @@ export async function transcribe(pcm: Uint8Array): Promise<string> {
   return transcript.text;
 }
 
-/**
- * Call `onChange` when notes change outside the UI (a note from the watch, see
- * src-tauri/src/watch.rs). Returns a function that stops listening.
- */
-export function onNotesChanged(onChange: () => void): () => void {
-  const unlisten = listen("notes-changed", onChange);
+// ----- sync ----------------------------------------------------------------------
+
+export interface SyncStatus {
+  paired: boolean;
+  /** When a sync last completed (Unix milliseconds). */
+  last_synced_at: number | null;
+  /** What the user has to do to sync again. */
+  problem: string | null;
+  /** Whether this device scans the pairing code (the phone) or shows it. */
+  scans: boolean;
+}
+
+export const syncStatus = () => invoke<SyncStatus>("sync_status");
+/** A QR code for the phone to scan, as an SVG image. */
+export const pairingCode = () => invoke<string>("sync_pairing_code");
+/** Pair with the device whose code reads `text`. */
+export const pair = (text: string) => invoke<void>("sync_pair", { text });
+export const unpair = () => invoke<void>("sync_unpair");
+
+// ----- events --------------------------------------------------------------------
+
+/** Listen for `event`. Returns a function that stops listening. */
+function on(event: string, onEvent: () => void): () => void {
+  const unlisten = listen(event, onEvent);
   return () => void unlisten.then((stop) => stop());
 }
+
+/** Notes changed outside the UI: from the watch, or from the other device. */
+export const onNotesChanged = (onChange: () => void) => on("notes-changed", onChange);
+/** Settings arrived from the other device. */
+export const onSettingsChanged = (onChange: () => void) => on("settings-changed", onChange);
+/** `syncStatus` changed. */
+export const onSyncChanged = (onChange: () => void) => on("sync-changed", onChange);

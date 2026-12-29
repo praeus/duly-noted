@@ -297,4 +297,6 @@ pub trait DBManager: Send + Sync {
     /// look for dates in the texts. Fails with `InvalidArgument` if the other
     /// device's sync version differs.
     async fn apply_changes(&self, changes: &Changes) -> Result<SyncReport>;
+    /// Ask for everything at the next sync, whichever device it is with.
+    async fn forget_last_sync(&self) -> Result<()>;
 }

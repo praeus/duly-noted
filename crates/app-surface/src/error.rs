@@ -39,6 +39,9 @@ pub enum Error {
     #[error("audio error: {0}")]
     Audio(String),
 
+    #[error("{0}")]
+    Sync(String),
+
     /// The service's background task is gone (shut down or panicked).
     #[error("service stopped: {0}")]
     ServiceStopped(&'static str),
@@ -67,6 +70,7 @@ impl Error {
             Error::Llm(_) => "llm",
             Error::Transcription(_) => "transcription",
             Error::Audio(_) => "audio",
+            Error::Sync(_) => "sync",
             Error::ServiceStopped(_) => "service_stopped",
         }
     }

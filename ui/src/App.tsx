@@ -7,9 +7,13 @@ import { Editor } from "./components/Editor";
 import { GearIcon } from "./components/Icons";
 import { NoteList } from "./components/NoteList";
 import { LlmPanel } from "./components/settings/LlmPanel";
+import { PairPanel } from "./components/settings/PairPanel";
+import { ScanPanel } from "./components/settings/ScanPanel";
 import { SettingsPanel } from "./components/settings/SettingsPanel";
 
-type OpenPanel = { kind: "editor"; id: NoteId } | { kind: "settings" } | { kind: "llm" };
+type OpenPanel =
+  | { kind: "editor"; id: NoteId }
+  | { kind: "settings" | "llm" | "pair" | "scan" };
 
 export function App() {
   const { settings, update } = useSettings();
@@ -48,11 +52,14 @@ export function App() {
           update={update}
           onBack={close}
           onOpenLlm={() => open({ kind: "llm" })}
+          onConnect={(scans) => open({ kind: scans ? "scan" : "pair" })}
         />
       )}
       {panel?.kind === "llm" && settings && (
         <LlmPanel settings={settings} update={update} onBack={close} />
       )}
+      {panel?.kind === "pair" && <PairPanel onBack={close} />}
+      {panel?.kind === "scan" && <ScanPanel onBack={close} />}
     </>
   );
 }

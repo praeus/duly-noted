@@ -8,7 +8,7 @@ const PAGE_SIZE = 30;
  * The notes matching `search`, loaded a page at a time as the `sentinel`
  * element (placed after the list) scrolls into view. Changing `search` or
  * `reloadKey` starts again from the first page, as does a note arriving from
- * the watch.
+ * the watch or the other device.
  */
 export function useNoteList(search: string, reloadKey: number) {
   const { report } = useToast();

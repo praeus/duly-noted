@@ -510,6 +510,51 @@ button.time-step svg {
   color: var(--accent-text);
 }
 
+.pairing {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+}
+
+/* White around the code in dark mode too, or it does not scan. */
+.pairing img {
+  width: min(70vw, 280px);
+  border-radius: var(--radius);
+}
+
+/* The camera shows behind the page (ScanPanel). */
+:root[data-scanning] {
+  color-scheme: light;
+}
+
+:root[data-scanning] body,
+:root[data-scanning] .panel {
+  background: transparent;
+}
+
+:root[data-scanning] main {
+  visibility: hidden;
+}
+
+:root[data-scanning] .panel header button,
+:root[data-scanning] .pairing p {
+  background: var(--surface);
+  color: var(--text);
+}
+
+:root[data-scanning] .pairing {
+  justify-content: flex-end;
+}
+
+:root[data-scanning] .pairing p {
+  padding: 10px 16px;
+  border-radius: var(--radius);
+}
+
 .toast {
   position: fixed;
   left: 50%;

@@ -1,8 +1,10 @@
 //! Tauri shell: starts the [`LocalManager`] and exposes it to the webview as
-//! commands (see `commands.rs`), and sends notifications (see `notify.rs`).
+//! commands (see `commands.rs`), sends notifications (see `notify.rs`) and syncs with
+//! another device (see `sync.rs`).
 
 mod commands;
 mod notify;
+mod sync;
 #[cfg(desktop)]
 mod tray;
 // Only the Android build calls into it (from the watch listener service).
@@ -32,19 +34,25 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         tray::show_window(app)
     }));
-    builder
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_notification::init());
+    // Scans the desktop's code to pair with it.
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    builder
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             #[cfg(desktop)]
             move_old_data_dir(&data_dir);
             tracing::info!("data directory: {}", data_dir.display());
-            let config = ManagerConfig::new(data_dir);
+            let config = ManagerConfig::new(&data_dir);
             // Opens the database; the models download and load in the background.
             let manager = tauri::async_runtime::block_on(LocalManager::start(config))?;
             let manager: Arc<dyn Manager> = Arc::new(manager);
-            notify::start(app.handle(), manager.db());
+            let sync = sync::open(app.handle(), manager.db(), &data_dir)?;
+            notify::start(app.handle(), manager.db(), sync.clone());
+            sync::run(app.handle(), sync);
             app.manage(AppState(manager));
             #[cfg(target_os = "android")]
             watch::attach(app.handle());
@@ -62,7 +70,11 @@ pub fn run() {
             // Back from the background: schedule again from the notes as
             // they are now.
             #[cfg(mobile)]
-            tauri::WindowEvent::Resumed => window.state::<notify::Notifier>().changed(),
+            tauri::WindowEvent::Resumed => {
+                window.state::<notify::Notifier>().reschedule();
+                let sync = window.state::<app_sync::SyncService>().inner().clone();
+                tauri::async_runtime::spawn(async move { sync.resumed().await });
+            }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -85,6 +97,10 @@ pub fn run() {
             commands::settings_get,
             commands::settings_update,
             commands::settings_reset,
+            sync::sync_status,
+            sync::sync_pairing_code,
+            sync::sync_pair,
+            sync::sync_unpair,
             commands::llm_models,
             commands::llm_status,
             commands::llm_prompt,
