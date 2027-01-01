@@ -131,8 +131,8 @@ Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
 | id | Size | For |
 |---|---|---|
 | `qwen2.5-0.5b` | 490 MB | Fastest; any phone |
-| `gemma-3-1b` (default) | 806 MB | Best for phones |
-| `llama-3.2-1b` | 808 MB | Phones |
+| `gemma-3-1b` | 806 MB | Best for phones |
+| `llama-3.2-1b` (default) | 808 MB | Phones |
 | `llama-3.2-3b` | 2.0 GB | Recent phones and laptops |
 | `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
 
@@ -214,9 +214,9 @@ talking but not the notes. Neither device needs an open port or an account.
   with a new phone replaces the old one; Disconnect on either side ends it for
   both (a device that cannot be reached finds out at its next sync).
 - **When**: at start, two seconds after a change, every five minutes, when
-  Sync now is pressed, and on
-  the phone when the app comes back to the foreground. The desktop syncs while
-  hidden in the tray; the phone does not sync with the app closed yet.
+  Sync now is pressed, and on the phone when the app comes back to the
+  foreground. The desktop syncs while hidden in the tray; the phone does not
+  sync with the app closed yet.
 - **What**: each asks for what changed since it last stored the other's
   changes (`crates/app-sync/src/session.rs`). A sync that breaks off is done
   again. Apps with a different `SYNC_VERSION` do not sync, and say so in
