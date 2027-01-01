@@ -213,7 +213,8 @@ talking but not the notes. Neither device needs an open port or an account.
   works once, for ten minutes. Each app then accepts only the other. Pairing
   with a new phone replaces the old one; Disconnect on either side ends it for
   both (a device that cannot be reached finds out at its next sync).
-- **When**: at start, two seconds after a change, every five minutes, and on
+- **When**: at start, two seconds after a change, every five minutes, when
+  Sync now is pressed, and on
   the phone when the app comes back to the foreground. The desktop syncs while
   hidden in the tray; the phone does not sync with the app closed yet.
 - **What**: each asks for what changed since it last stored the other's

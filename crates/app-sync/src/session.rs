@@ -211,6 +211,15 @@ async fn exchange(
 
 async fn store(inner: &Inner, changes: &Changes) -> Result<()> {
     let report = inner.db.apply_changes(changes).await?;
+    tracing::info!(
+        "synced: {} notes changed here, settings {}",
+        report.changed,
+        if report.settings_changed {
+            "changed"
+        } else {
+            "the same"
+        }
+    );
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);

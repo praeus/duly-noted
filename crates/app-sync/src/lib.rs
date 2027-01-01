@@ -39,6 +39,8 @@ const ALPN: &[u8] = b"duly-noted/sync/1";
 /// Sync this often even if nothing changed here: the other device may have
 /// been out of reach when it tried.
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Try once more this soon after a failure, in case it was only the network.
+const RETRY: Duration = Duration::from_secs(30);
 /// Wait this long after a change, so that a few in a row go together.
 const SETTLE: Duration = Duration::from_secs(2);
 /// Give up on a sync after this long.
@@ -134,15 +136,22 @@ impl SyncService {
 
     /// Keep the devices in sync, for as long as the app runs.
     pub async fn run(&self) {
+        let mut retrying = false;
         loop {
+            let mut wait = INTERVAL;
             if let Some(peer) = self.0.store.get().peer {
-                if let Err(e) = self.sync_with(peer).await {
+                let result = self.sync_with(peer).await;
+                if let Err(e) = &result {
                     // Most often the other device is off or its app closed.
                     tracing::info!("sync: {e}");
                 }
+                retrying = result.is_err() && !retrying;
+                if retrying {
+                    wait = RETRY;
+                }
             }
             tokio::select! {
-                _ = tokio::time::sleep(INTERVAL) => {}
+                _ = tokio::time::sleep(wait) => {}
                 _ = self.0.wake.notified() => tokio::time::sleep(SETTLE).await,
             }
         }
