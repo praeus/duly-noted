@@ -205,6 +205,7 @@ export const syncStatus = () => invoke<SyncStatus>("sync_status");
 export const pairingCode = () => invoke<string>("sync_pairing_code");
 /** Pair with the device whose code reads `text`. */
 export const pair = (text: string) => invoke<void>("sync_pair", { text });
+export const syncNow = () => invoke<void>("sync_now");
 export const unpair = () => invoke<void>("sync_unpair");
 
 // ----- events --------------------------------------------------------------------

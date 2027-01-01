@@ -73,6 +73,12 @@ pub async fn sync_pair(sync: State<'_, SyncService>, text: String) -> Result<()>
     sync.pair(&text).await
 }
 
+/// Sync now, rather than after the next change.
+#[tauri::command]
+pub async fn sync_now(sync: State<'_, SyncService>) -> Result<()> {
+    sync.sync().await
+}
+
 #[tauri::command]
 pub async fn sync_unpair(sync: State<'_, SyncService>) -> Result<()> {
     sync.unpair().await

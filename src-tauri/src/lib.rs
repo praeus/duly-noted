@@ -103,6 +103,7 @@ pub fn run() {
             sync::sync_status,
             sync::sync_pairing_code,
             sync::sync_pair,
+            sync::sync_now,
             sync::sync_unpair,
             commands::llm_models,
             commands::llm_status,

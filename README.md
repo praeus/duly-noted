@@ -231,7 +231,7 @@ connection only runs while paired or pairing. The UI reloads on the
 `note_suggest` (streams a suggestion like `llm_prompt_stream`),
 `note_suggest_clean`,
 `reminder_add/list/update/delete`, `settings_get/update/reset`,
-`sync_status`, `sync_pairing_code` (an SVG), `sync_pair`, `sync_unpair`,
+`sync_status`, `sync_pairing_code` (an SVG), `sync_pair`, `sync_now`, `sync_unpair`,
 `llm_models` (the presets), `llm_status`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" |
 "done" | "error"}` over a `Channel`), `transcription_status`, `transcribe`
 (samples + sample rate), `transcribe_pcm16` (raw 16-bit PCM body, rate in a
