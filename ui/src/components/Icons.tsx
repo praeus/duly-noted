@@ -82,3 +82,9 @@ export const NewNoteIcon = () => (
     <path d="M8 9h8M8 13h4M17 14v6M14 17h6" />
   </svg>
 );
+
+export const SyncIcon = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M20 11a8 8 0 0 0-14.5-3.5L4 9M4 4v5h5M4 13a8 8 0 0 0 14.5 3.5L20 15M20 20v-5h-5" />
+  </svg>
+);

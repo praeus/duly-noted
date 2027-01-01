@@ -19,3 +19,10 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# ML Kit (the QR code scanner) creates these by reflection. Its own rule keeps
+# the classes but not their constructors, which R8 then removes, and the app
+# crashes when the camera opens.
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+  public <init>();
+}

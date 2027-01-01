@@ -5,6 +5,7 @@ import { Segmented } from "../Segmented";
 import { modelStatusText, useModelStatus } from "../../hooks/useModelStatus";
 import { ModelSetting } from "./ModelSetting";
 import { NudgeTimes } from "./NudgeTimes";
+import { SyncSetting } from "./SyncSetting";
 
 const THEMES: { value: Theme; label: string }[] = [
   { value: "system", label: "System" },
@@ -22,11 +23,13 @@ export function SettingsPanel({
   update,
   onBack,
   onOpenLlm,
+  onConnect,
 }: {
   settings: Settings;
   update: (patch: SettingsPatch) => Promise<void>;
   onBack: () => void;
   onOpenLlm: () => void;
+  onConnect: (scans: boolean) => void;
 }) {
   const transcription = useModelStatus(
     "transcription_status",
@@ -60,6 +63,8 @@ export function SettingsPanel({
           onChange={(v) => update({ reminders: { from_text: v === "on" } })}
         />
       </div>
+
+      <SyncSetting onConnect={onConnect} />
 
       <div className="setting">
         <div className="label">

@@ -31,8 +31,10 @@ crates/app-core/      local implementations (no Tauri dependency); re-exports th
   src/models.rs       model download
   src/notifications.rs  which reminders and nudges go out, and when
   tests/              db, llm, transcription and manager tests
+crates/app-sync/      pairs two devices and syncs them over iroh
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   src/notify.rs       sends notifications (desktop: in-app timer; Android: OS schedule)
+  src/sync.rs         runs app-sync, exposes it as commands
   src/tray.rs         desktop tray icon
   gen/android/        generated Android project (`tauri android init`), plus
                       the watch listener service (WatchListenerService.kt)
@@ -129,13 +131,13 @@ Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
 | id | Size | For |
 |---|---|---|
 | `qwen2.5-0.5b` | 490 MB | Fastest; any phone |
-| `gemma-3-1b` (default) | 806 MB | Best for phones |
-| `llama-3.2-1b` | 808 MB | Phones |
+| `gemma-3-1b` | 806 MB | Best for phones |
+| `llama-3.2-1b` (default) | 808 MB | Phones |
 | `llama-3.2-3b` | 2.0 GB | Recent phones and laptops |
 | `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
 
-**Sync** (notes, reminders and settings, between two devices; the connection itself is
-still to come). `changes_since(time)` returns what changed here,
+**Sync** (notes, reminders and settings, between two devices; see
+[Sync](#sync) for the connection). `changes_since(time)` returns what changed here,
 `apply_changes` merges it on the other device, and `last_sync(device)` is the
 time to ask from next. Across devices, notes and reminders go by `guid`;
 the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
@@ -199,12 +201,38 @@ them.
   the app clears its alarms until it is opened again (Android does this);
   swiping it away does not.
 
+## Sync
+
+`app-sync` keeps one phone and one desktop the same. They connect over
+[iroh](https://docs.rs/iroh), encrypted end to end: directly where the network
+allows it, otherwise through one of iroh's public relays, which see who is
+talking but not the notes. Neither device needs an open port or an account.
+
+- **Pairing**: Settings > Connect shows a QR code on the desktop, which the
+  phone scans the same way. It holds the desktop's public key and a code that
+  works once, for ten minutes. Each app then accepts only the other. Pairing
+  with a new phone replaces the old one; Disconnect on either side ends it for
+  both (a device that cannot be reached finds out at its next sync).
+- **When**: at start, two seconds after a change, every five minutes, when
+  Sync now is pressed, and on the phone when the app comes back to the
+  foreground. The desktop syncs while hidden in the tray; the phone does not
+  sync with the app closed yet.
+- **What**: each asks for what changed since it last stored the other's
+  changes (`crates/app-sync/src/session.rs`). A sync that breaks off is done
+  again. Apps with a different `SYNC_VERSION` do not sync, and say so in
+  Settings.
+
+The key and the paired device are in `sync.json` in the data dir. The
+connection only runs while paired or pairing. The UI reloads on the
+`notes-changed`, `settings-changed` and `sync-changed` events.
+
 ## Tauri commands
 
 `note_create/get/update/delete/restore/set_done/purge/purge_deleted/list/search`,
 `note_suggest` (streams a suggestion like `llm_prompt_stream`),
 `note_suggest_clean`,
 `reminder_add/list/update/delete`, `settings_get/update/reset`,
+`sync_status`, `sync_pairing_code` (an SVG), `sync_pair`, `sync_now`, `sync_unpair`,
 `llm_models` (the presets), `llm_status`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" |
 "done" | "error"}` over a `Channel`), `transcription_status`, `transcribe`
 (samples + sample rate), `transcribe_pcm16` (raw 16-bit PCM body, rate in a

@@ -223,7 +223,7 @@ pub struct ModelPreset {
     pub file_name: &'static str,
 }
 
-pub const DEFAULT_MODEL: &str = "gemma-3-1b";
+pub const DEFAULT_MODEL: &str = "llama-3.2-1b";
 
 /// Small instruction-tuned models (GGUF, Q4_K_M) that run on device with
 /// llama.cpp, smallest first.
@@ -282,8 +282,8 @@ impl Default for SuggestSettings {
     fn default() -> Self {
         Self {
             prompt: "You help the user keep notes. Given some of their recent notes, \
-                write one new short note they would find useful: a follow-up, a next step, \
-                or a connection between notes. Reply with the note text only."
+                write one new short note they would find useful. Reply with the note text \
+                only, no bullets. Keep it generic."
                 .into(),
         }
     }

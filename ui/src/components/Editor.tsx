@@ -4,6 +4,7 @@ import {
   deleteReminder,
   getNote,
   listReminders,
+  onNotesChanged,
   updateNote,
   type Note,
   type NoteId,
@@ -44,6 +45,25 @@ export function Editor({
       })
       .catch(report);
   }, [id, onBack, report]);
+
+  // Changed on the other device: show that, unless the text was edited here
+  // too, which wins when it is saved.
+  useEffect(
+    () =>
+      onNotesChanged(() => {
+        Promise.all([getNote(id), listReminders(id)])
+          .then(([n, r]) => {
+            const { note, text } = latest.current;
+            setReminders(r);
+            if (!note || text !== note.text) return;
+            if (!n || n.deleted_at !== null) return onBack();
+            setNote(n);
+            setText(n.text);
+          })
+          .catch(report);
+      }),
+    [id, onBack, report],
+  );
 
   // Save on close (unmount), with the latest text. Saving may add reminders
   // for dates in the text: say so, as the panel is gone by then.

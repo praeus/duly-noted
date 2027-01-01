@@ -12,24 +12,39 @@ use std::time::Duration;
 
 use app_core::notifications::{self, Alert};
 use app_core::DBManager;
+use app_sync::SyncService;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::Notify;
 
 /// Managed state: commands call [`Notifier::changed`] after changing notes,
-/// reminders or settings, so the schedule is worked out again.
-pub struct Notifier(Arc<Notify>);
+/// reminders or settings.
+pub struct Notifier {
+    schedule: Arc<Notify>,
+    sync: SyncService,
+}
 
 impl Notifier {
+    /// Something changed on this device: work out the schedule again, and
+    /// sync.
     pub fn changed(&self) {
-        self.0.notify_one();
+        self.reschedule();
+        self.sync.changed();
+    }
+
+    /// Work out the schedule again, after a change from the other device.
+    pub fn reschedule(&self) {
+        self.schedule.notify_one();
     }
 }
 
 /// Start sending notifications. Call once, from setup.
-pub fn start(app: &AppHandle, db: Arc<dyn DBManager>) {
+pub fn start(app: &AppHandle, db: Arc<dyn DBManager>, sync: SyncService) {
     let changed = Arc::new(Notify::new());
-    app.manage(Notifier(changed.clone()));
+    app.manage(Notifier {
+        schedule: changed.clone(),
+        sync,
+    });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         #[cfg(desktop)]

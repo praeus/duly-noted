@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getSettings, updateSettings, type Settings, type SettingsPatch, type Theme } from "../lib/api";
+import { getSettings, onSettingsChanged, updateSettings, type Settings, type SettingsPatch, type Theme } from "../lib/api";
 import { useToast } from "../components/Toast";
 
 /** Show `theme` now and on the next launch's first paint (see index.html). */
@@ -17,12 +17,15 @@ export function useSettings() {
   const [settings, setSettings] = useState<Settings | null>(null);
 
   useEffect(() => {
-    getSettings()
-      .then((s) => {
-        applyTheme(s.appearance.theme);
-        setSettings(s);
-      })
-      .catch(report);
+    const load = () =>
+      void getSettings()
+        .then((s) => {
+          applyTheme(s.appearance.theme);
+          setSettings(s);
+        })
+        .catch(report);
+    load();
+    return onSettingsChanged(load);
   }, [report]);
 
   const update = useCallback(
