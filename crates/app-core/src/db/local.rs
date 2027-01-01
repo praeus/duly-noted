@@ -160,6 +160,14 @@ DELETE FROM setting WHERE
         AND json_extract(value, '$.default_time') = '09:00')
     OR (key = 'suggest' AND json_extract(value, '$.prompt') = 'You help the user keep notes. Given some of their recent notes, write one new short note they would find useful: a follow-up, a next step, or a connection between notes. Reply with the note text only.');
 "#,
+    r#"
+-- With more than two devices, a change can arrive here long after it was made.
+-- When it did, by this device's clock, so that it is passed on to the others.
+ALTER TABLE note ADD COLUMN received_at INTEGER;
+ALTER TABLE setting ADD COLUMN received_at INTEGER;
+-- What arrived until now has no such date, so send everything once more.
+DELETE FROM sync_peer;
+"#,
 ];
 
 /// A reminder that has not fired, or that repeats.
@@ -789,14 +797,15 @@ impl DBManager for LocalDBManager {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let report = sync::apply(&tx, changes).await?;
+        let report = sync::apply(&tx, changes, now_ms()).await?;
         tx.commit().await?;
         Ok(report)
     }
 
-    async fn forget_last_sync(&self) -> Result<()> {
+    async fn forget_last_sync(&self, device: &str) -> Result<()> {
         let conn = self.conn.lock().await;
-        conn.execute("DELETE FROM sync_peer", ()).await?;
+        conn.execute("DELETE FROM sync_peer WHERE device_id = ?1", [device])
+            .await?;
         Ok(())
     }
 }
@@ -839,7 +848,7 @@ async fn save_settings(conn: &Connection, old: &Settings, new: &Settings) -> Res
             // whose clock is ahead.
             let last = sync::find_setting(conn, key).await?;
             let now = last.map_or(now_ms(), |s| now_ms().max(s.updated_at + 1));
-            sync::store_setting(conn, key, &new[key], now).await?;
+            sync::store_setting(conn, key, &new[key], now, None).await?;
         }
     }
     Ok(())

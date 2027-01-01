@@ -1,6 +1,6 @@
-//! How the two devices' versions of a note become one: the last save wins.
+//! How two devices' versions of a note become one: the last save wins.
 //!
-//! Both devices merge on their own and must arrive at the same result, so
+//! All devices merge on their own and must arrive at the same result, so
 //! everything here depends only on the two versions, never on which one is
 //! local, on the clock, or on the order changes arrive in.
 //!

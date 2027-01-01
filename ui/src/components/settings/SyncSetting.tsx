@@ -1,17 +1,17 @@
 import { useState } from "react";
 import { useSyncStatus } from "../../hooks/useSyncStatus";
-import { syncNow, unpair, type SyncStatus } from "../../lib/api";
+import { syncNow, unpair, type SyncDevice } from "../../lib/api";
 import { formatDate } from "../../lib/format";
 import { SyncIcon } from "../Icons";
 import { useToast } from "../Toast";
 
-function statusText(status: SyncStatus): string {
-  if (status.problem) return status.problem;
-  if (status.last_synced_at === null) return "Connected";
-  return `Synced ${formatDate(status.last_synced_at)}`;
+function statusText(device: SyncDevice): string {
+  if (device.problem) return device.problem;
+  if (device.last_synced_at === null) return "Not synced yet";
+  return `Synced ${formatDate(device.last_synced_at)}`;
 }
 
-/** Connect to the other device, sync with it now, or disconnect. */
+/** The devices this one syncs with: connect another, sync now, or disconnect. */
 export function SyncSetting({ onConnect }: { onConnect: (scans: boolean) => void }) {
   const { report } = useToast();
   const status = useSyncStatus();
@@ -26,25 +26,31 @@ export function SyncSetting({ onConnect }: { onConnect: (scans: boolean) => void
   };
 
   return (
-    <div className="setting">
-      <div className="label">
-        <span>{status.scans ? "Sync with desktop" : "Sync with phone"}</span>
-        {status.paired && <small className="status">{syncing ? "Syncing…" : statusText(status)}</small>}
-      </div>
-      {status.paired ? (
+    <div className="setting stacked">
+      <div className="sync-row">
+        <span>{syncing ? "Syncing…" : "Sync"}</span>
         <div className="buttons">
-          <button type="button" className="icon" aria-label="Sync now" disabled={syncing} onClick={sync}>
-            <SyncIcon />
+          {status.devices.length > 0 && (
+            <button type="button" className="icon" aria-label="Sync now" disabled={syncing} onClick={sync}>
+              <SyncIcon />
+            </button>
+          )}
+          <button type="button" onClick={() => onConnect(status.scans)}>
+            Connect
           </button>
-          <button type="button" onClick={() => unpair().catch(report)}>
+        </div>
+      </div>
+      {status.devices.map((device) => (
+        <div key={device.id} className="sync-row">
+          <div className="label">
+            <span>{device.name || "New device"}</span>
+            <small className="status">{statusText(device)}</small>
+          </div>
+          <button type="button" onClick={() => unpair(device.id).catch(report)}>
             Disconnect
           </button>
         </div>
-      ) : (
-        <button type="button" onClick={() => onConnect(status.scans)}>
-          Connect
-        </button>
-      )}
+      ))}
     </div>
   );
 }

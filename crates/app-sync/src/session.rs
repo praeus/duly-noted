@@ -4,15 +4,16 @@
 //! ```text
 //! starts                                 answers
 //! Hello { version, device, code } ->
-//!                                     <- Welcome { device, since } or Refused
-//! Changes since then, and since ->
+//!                            <- Welcome { device, since, members } or Refused
+//! Changes since then, since, members ->
 //!                                        stores them
 //!                                     <- Changes since then
 //! stores them, closes
 //! ```
 //!
 //! Each asks from the time it last stored the other's changes, so a sync that
-//! breaks off is simply done again.
+//! breaks off is simply done again. `members` is the group of paired devices
+//! (`store.rs`), which each merges into its own list.
 
 use std::fmt;
 
@@ -22,12 +23,13 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::store::Member;
 use crate::{Inner, SyncEvent};
 
 /// Far more than all of someone's notes.
 const MAX_MESSAGE: u32 = 256 * 1024 * 1024;
 /// For the messages before the other device is known.
-const MAX_HELLO: u32 = 4096;
+const MAX_HELLO: u32 = 64 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Hello {
@@ -36,14 +38,19 @@ struct Hello {
     device: String,
     /// From the pairing text, to pair.
     code: Option<String>,
-    /// Instead of syncing, forget this device. The answer is `NotPaired`.
+    /// Instead of syncing: the answering device was removed from the group.
+    /// The answer is `NotPaired`.
     goodbye: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Answer {
-    Welcome { device: String, since: i64 },
+    Welcome {
+        device: String,
+        since: i64,
+        members: Vec<Member>,
+    },
     Refused(Refusal),
 }
 
@@ -51,12 +58,15 @@ enum Answer {
 struct Push {
     changes: Changes,
     since: i64,
+    members: Vec<Member>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Refusal {
-    NotPaired,
+    /// With the removal that is why, unless the two never met: then a device
+    /// that knows both has yet to introduce them.
+    NotPaired(Option<Member>),
     /// The pairing code is wrong, used or too old.
     Code,
     /// The two apps sync in different ways.
@@ -80,12 +90,12 @@ impl fmt::Display for SessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Connection(e) => write!(f, "could not reach the other device: {e}"),
-            Self::Refused(Refusal::NotPaired) => f.write_str("the devices are no longer paired"),
+            Self::Refused(Refusal::NotPaired(_)) => f.write_str("the devices are no longer paired"),
             Self::Refused(Refusal::Code) => {
                 f.write_str("that code no longer works; show a new one and scan it")
             }
             Self::Refused(Refusal::Version) => {
-                f.write_str("update Duly Noted on both devices to sync")
+                f.write_str("update Duly Noted on all devices to sync")
             }
             Self::Local(e) => e.fmt(f),
         }
@@ -136,20 +146,26 @@ pub async fn start(inner: &Inner, connection: &Connection, purpose: Purpose) -> 
         goodbye,
     };
     write(&mut send, &hello).await?;
-    let (device, since) = match read(&mut recv, MAX_HELLO).await? {
-        Answer::Welcome { device, since } => (device, since),
+    let (device, since, members) = match read(&mut recv, MAX_HELLO).await? {
+        Answer::Welcome {
+            device,
+            since,
+            members,
+        } => (device, since, members),
         Answer::Refused(why) => return Err(SessionError::Refused(why)),
     };
     if pairing {
-        inner.paired_with(connection.remote_id()).await?;
+        inner.paired_with(connection.remote_id(), &device).await?;
     }
+    inner.merge(&members)?;
     let push = Push {
         changes: inner.db.changes_since(since).await?,
         since: inner.db.last_sync(&device).await?,
+        members: inner.store.members(),
     };
     write(&mut send, &push).await?;
     let theirs: Changes = read(&mut recv, MAX_MESSAGE).await?;
-    store(inner, &theirs).await
+    store(inner, connection, &theirs).await
 }
 
 /// The side that was connected to.
@@ -161,7 +177,7 @@ pub async fn answer(inner: &Inner, connection: &Connection) -> Result<()> {
     let hello: Hello = read(&mut recv, MAX_HELLO).await?;
     let result = exchange(inner, connection, hello, &mut send, &mut recv).await;
     if let Err(SessionError::Refused(why)) = &result {
-        write(&mut send, &Answer::Refused(*why)).await?;
+        write(&mut send, &Answer::Refused(why.clone())).await?;
     }
     // The other device closes once it has everything.
     if matches!(result, Ok(()) | Err(SessionError::Refused(_))) {
@@ -178,38 +194,45 @@ async fn exchange(
     recv: &mut RecvStream,
 ) -> Result<()> {
     let remote = connection.remote_id();
+    let known = inner.store.is_peer(remote);
+    // First, as an app of another version may not understand the rest.
+    if hello.version != SYNC_VERSION {
+        let why = SessionError::Refused(Refusal::Version);
+        if known {
+            inner.set_problem(remote, Some(why.to_string()));
+        }
+        return Err(why);
+    }
     match &hello.code {
         Some(code) if !inner.is_code(code) => return Err(SessionError::Refused(Refusal::Code)),
-        None if inner.store.get().peer != Some(remote) => {
-            return Err(SessionError::Refused(Refusal::NotPaired))
+        None if !known => {
+            let why = Refusal::NotPaired(inner.store.removal(remote));
+            return Err(SessionError::Refused(why));
         }
         _ => {}
     }
     if hello.goodbye {
-        inner.unpaired()?;
-        return Err(SessionError::Refused(Refusal::NotPaired));
-    }
-    if hello.version != SYNC_VERSION {
-        let why = SessionError::Refused(Refusal::Version);
-        inner.set_problem(Some(why.to_string()));
-        return Err(why);
+        inner.removed()?;
+        return Err(SessionError::Refused(Refusal::NotPaired(None)));
     }
     if hello.code.is_some() {
-        inner.paired_with(remote).await?;
+        inner.paired_with(remote, &hello.device).await?;
     }
     let welcome = Answer::Welcome {
         device: inner.db.device_id().await?,
         since: inner.db.last_sync(&hello.device).await?,
+        members: inner.store.members(),
     };
     write(send, &welcome).await?;
     let push: Push = read(recv, MAX_MESSAGE).await?;
+    inner.merge(&push.members)?;
     // Collected first, so as not to send its own changes back.
     let ours = inner.db.changes_since(push.since).await?;
-    store(inner, &push.changes).await?;
+    store(inner, connection, &push.changes).await?;
     write(send, &ours).await
 }
 
-async fn store(inner: &Inner, changes: &Changes) -> Result<()> {
+async fn store(inner: &Inner, connection: &Connection, changes: &Changes) -> Result<()> {
     let report = inner.db.apply_changes(changes).await?;
     tracing::info!(
         "synced: {} notes changed here, settings {}",
@@ -220,11 +243,9 @@ async fn store(inner: &Inner, changes: &Changes) -> Result<()> {
             "the same"
         }
     );
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
-    inner.store.set_last_synced_at(now)?;
-    inner.set_problem(None);
+    let remote = connection.remote_id();
+    inner.store.set_synced(remote)?;
+    inner.set_problem(remote, None);
     if report.changed > 0 {
         (inner.on_event)(SyncEvent::Notes);
     }
@@ -232,6 +253,11 @@ async fn store(inner: &Inner, changes: &Changes) -> Result<()> {
         (inner.on_event)(SyncEvent::Settings);
     }
     (inner.on_event)(SyncEvent::Status);
+    // Pass it on. The one it came from has nothing new to say then, so this
+    // ends.
+    if (report.changed > 0 || report.settings_changed) && inner.store.peers().len() > 1 {
+        inner.wake();
+    }
     Ok(())
 }
 

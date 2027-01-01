@@ -1,4 +1,4 @@
-//! Two devices on this machine, connected directly: no relay, no internet.
+//! Devices on this machine, connected directly: no relay, no internet.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -41,6 +41,7 @@ impl Device {
         let sync = SyncService::with_endpoint(
             db.clone(),
             dir.join(format!("{name}.json")),
+            name,
             move |e| seen.lock().unwrap().push(e),
             new_endpoint,
         )
@@ -56,7 +57,26 @@ impl Device {
     }
 
     fn paired(&self) -> bool {
-        self.sync.status().paired
+        !self.sync.status().devices.is_empty()
+    }
+
+    /// The names of the devices it is paired with.
+    fn peers(&self) -> Vec<String> {
+        let devices = self.sync.status().devices.into_iter();
+        let mut names: Vec<_> = devices.map(|d| d.name).collect();
+        names.sort();
+        names
+    }
+
+    async fn unpair(&self, name: &str) {
+        let devices = self.sync.status().devices;
+        let id = &devices.iter().find(|d| d.name == name).unwrap().id;
+        self.sync.unpair(id).await.unwrap();
+    }
+
+    /// Whether its database has a note that reads `text`.
+    async fn has(&self, text: &str) -> bool {
+        self.texts().await.iter().any(|t| t == text)
     }
 
     fn took(&self, event: SyncEvent) -> bool {
@@ -105,7 +125,11 @@ async fn pairs_and_syncs_both_ways() {
     assert!(phone.took(SyncEvent::Settings));
     assert!(desktop.took(SyncEvent::Notes));
     assert!(desktop.paired() && phone.paired());
-    assert!(desktop.sync.status().last_synced_at.is_some());
+    assert_eq!(
+        (desktop.peers(), phone.peers()),
+        (vec!["phone".into()], vec!["desktop".into()])
+    );
+    assert!(desktop.sync.status().devices[0].last_synced_at.is_some());
 
     // Either side can start a sync.
     phone.db.delete_note(note.id).await.unwrap();
@@ -155,9 +179,12 @@ async fn a_code_works_once() {
     let other = Device::open(dir.path(), "other", &lookup).await;
     desktop.db.create_note("private").await.unwrap();
 
+    assert!(!desktop.sync.status().pairing);
     let text = desktop.sync.pairing_text().await.unwrap();
+    assert!(desktop.sync.status().pairing);
     lookup.set_endpoint_info(desktop.sync.address().await.unwrap());
     phone.sync.pair(&text).await.unwrap();
+    assert!(!desktop.sync.status().pairing);
     let error = other.sync.pair(&text).await.unwrap_err();
     assert_eq!(error.kind(), "sync");
     assert!(error.to_string().contains("no longer works"), "{error}");
@@ -180,32 +207,97 @@ async fn a_code_works_once() {
     other.sync.pair(&new).await.unwrap();
 }
 
+/// A phone that scans the codes of two computers.
+async fn three(dir: &Path, lookup: &MemoryLookup) -> (Device, Device, Device) {
+    let desktop = Device::open(dir, "desktop", lookup).await;
+    let laptop = Device::open(dir, "laptop", lookup).await;
+    let phone = Device::open(dir, "phone", lookup).await;
+    pair(&desktop, &phone, lookup).await;
+    pair(&laptop, &phone, lookup).await;
+    // The laptop heard of the desktop while pairing; now the desktop does of
+    // the laptop.
+    phone.sync.sync().await.unwrap();
+    (desktop, laptop, phone)
+}
+
 #[tokio::test]
-async fn a_new_phone_replaces_the_old_one() {
+async fn the_phone_introduces_two_computers() {
     let dir = tempfile::tempdir().unwrap();
     let lookup = MemoryLookup::new();
-    let desktop = Device::open(dir.path(), "desktop", &lookup).await;
-    let old = Device::open(dir.path(), "old", &lookup).await;
-    let new = Device::open(dir.path(), "new", &lookup).await;
-    pair(&desktop, &old, &lookup).await;
-    desktop.db.create_note("shared").await.unwrap();
-    pair(&desktop, &new, &lookup).await;
-    assert_eq!(new.texts().await, ["shared"]);
+    let (desktop, laptop, phone) = three(dir.path(), &lookup).await;
+    assert_eq!(phone.peers(), ["desktop", "laptop"]);
+    eventually(|| desktop.peers() == ["laptop", "phone"]).await;
+    assert_eq!(laptop.peers(), ["desktop", "phone"]);
 
-    // The old one gets nothing more, and learns that it is no longer paired.
-    old.sync.sync().await.unwrap_err();
-    assert!(old.texts().await.is_empty());
-    assert!(!old.paired());
+    // They sync without it from now on.
+    phone.sync.unpair("no such device").await.unwrap_err();
+    drop(phone);
+    laptop.db.create_note("from the laptop").await.unwrap();
+    desktop.db.create_note("from the desktop").await.unwrap();
+    // The phone being off is no failure.
+    laptop.sync.sync().await.unwrap();
+    let both = ["from the desktop", "from the laptop"];
+    assert_eq!(laptop.texts().await, both);
+    assert_eq!(desktop.texts().await, both);
+}
 
-    // Disconnecting one disconnects both.
-    new.sync.unpair().await.unwrap();
-    eventually(|| !desktop.paired()).await;
-    desktop.sync.sync().await.unwrap_err();
-    new.db.create_note("kept here").await.unwrap();
+#[tokio::test]
+async fn the_phone_passes_changes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let lookup = MemoryLookup::new();
+    let (desktop, laptop, phone) = three(dir.path(), &lookup).await;
+    desktop.db.create_note("old news").await.unwrap();
+    drop(laptop);
+    phone.sync.sync().await.unwrap();
+    drop(desktop);
+    let laptop = Device::open(dir.path(), "laptop", &lookup).await;
+    lookup.set_endpoint_info(laptop.sync.address().await.unwrap());
 
-    // Pairing again catches up on what each missed.
-    pair(&desktop, &new, &lookup).await;
-    assert_eq!(desktop.texts().await, ["kept here", "shared"]);
+    // By itself, once it runs.
+    let sync = phone.sync.clone();
+    let running = tokio::spawn(async move { sync.run().await });
+    eventually(|| laptop.took(SyncEvent::Notes)).await;
+    assert_eq!(laptop.texts().await, ["old news"]);
+    running.abort();
+}
+
+#[tokio::test]
+async fn disconnecting_removes_a_device_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let lookup = MemoryLookup::new();
+    let (desktop, laptop, phone) = three(dir.path(), &lookup).await;
+    desktop.sync.sync().await.unwrap();
+
+    // One that can be reached is told, and keeps its notes.
+    phone.db.create_note("shared").await.unwrap();
+    phone.sync.sync().await.unwrap();
+    phone.unpair("laptop").await;
+    eventually(|| !laptop.paired()).await;
+    assert!(laptop.has("shared").await);
+    phone.sync.sync().await.unwrap();
+    eventually(|| desktop.peers() == ["phone"]).await;
+    phone.db.create_note("without the laptop").await.unwrap();
+    phone.sync.sync().await.unwrap();
+    laptop.sync.sync().await.unwrap_err();
+    assert!(!laptop.has("without the laptop").await);
+
+    // Back again, through the other computer's code this time.
+    pair(&laptop, &phone, &lookup).await;
+    phone.sync.sync().await.unwrap();
+    eventually(|| desktop.peers() == ["laptop", "phone"]).await;
+    desktop.sync.sync().await.unwrap();
+    assert!(laptop.has("without the laptop").await);
+
+    // One that is off finds out when it is back, from any of the others.
+    drop(laptop);
+    phone.unpair("laptop").await;
+    phone.sync.sync().await.unwrap();
+    eventually(|| desktop.peers() == ["phone"]).await;
+    drop(phone);
+    let laptop = Device::open(dir.path(), "laptop", &lookup).await;
+    assert_eq!(laptop.peers(), ["desktop", "phone"]);
+    laptop.sync.sync().await.unwrap_err();
+    assert!(!laptop.paired());
 }
 
 /// As the app does it: found through iroh's public servers.
