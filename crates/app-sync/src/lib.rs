@@ -204,21 +204,28 @@ impl SyncService {
     // ----- pairing -------------------------------------------------------
 
     /// Text for the other device's [`pair`](Self::pair), good once and for ten
-    /// minutes. A new one replaces it.
+    /// minutes. Until it is used, asking again gives the same text and ten
+    /// more minutes, so that a code on screen keeps working.
     pub async fn pairing_text(&self) -> Result<String> {
         let id = self.endpoint().await?.id();
-        let text = uuid::Uuid::new_v4().simple().to_string();
-        let result = format!("{PAIRING_PREFIX}:{id}:{text}");
-        *self.0.code.lock().unwrap() = Some(Code {
-            text,
-            expires: Instant::now() + CODE_LIFETIME,
-        });
+        let code = {
+            let mut current = self.0.code.lock().unwrap();
+            let text = match current.take() {
+                Some(code) if Instant::now() < code.expires => code.text,
+                _ => uuid::Uuid::new_v4().simple().to_string(),
+            };
+            *current = Some(Code {
+                text: text.clone(),
+                expires: Instant::now() + CODE_LIFETIME,
+            });
+            text
+        };
         let this = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(CODE_LIFETIME).await;
             this.stop_if_idle().await;
         });
-        Ok(result)
+        Ok(format!("{PAIRING_PREFIX}:{id}:{code}"))
     }
 
     /// Wait until the other device can find this one.

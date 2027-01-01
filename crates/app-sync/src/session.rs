@@ -82,7 +82,7 @@ impl fmt::Display for SessionError {
             Self::Connection(e) => write!(f, "could not reach the other device: {e}"),
             Self::Refused(Refusal::NotPaired) => f.write_str("the devices are no longer paired"),
             Self::Refused(Refusal::Code) => {
-                f.write_str("that code has expired; show a new one and scan it")
+                f.write_str("that code no longer works; show a new one and scan it")
             }
             Self::Refused(Refusal::Version) => {
                 f.write_str("update Duly Noted on both devices to sync")

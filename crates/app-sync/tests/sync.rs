@@ -160,7 +160,7 @@ async fn a_code_works_once() {
     phone.sync.pair(&text).await.unwrap();
     let error = other.sync.pair(&text).await.unwrap_err();
     assert_eq!(error.kind(), "sync");
-    assert!(error.to_string().contains("expired"), "{error}");
+    assert!(error.to_string().contains("no longer works"), "{error}");
     assert!(!other.paired());
     assert!(other.texts().await.is_empty());
 
@@ -169,11 +169,15 @@ async fn a_code_works_once() {
         assert_eq!(error.kind(), "invalid_argument", "{bad}");
     }
 
-    // A newer code replaces the last, and showing one leaves it paired.
-    let text = desktop.sync.pairing_text().await.unwrap();
-    desktop.sync.pairing_text().await.unwrap();
-    other.sync.pair(&text).await.unwrap_err();
+    // Showing a new one leaves it paired.
+    let new = desktop.sync.pairing_text().await.unwrap();
+    assert_ne!(new, text);
     phone.sync.sync().await.unwrap();
+
+    // Asked for twice, as React does in development, both answers work.
+    let again = desktop.sync.pairing_text().await.unwrap();
+    assert_eq!(again, new);
+    other.sync.pair(&new).await.unwrap();
 }
 
 #[tokio::test]
