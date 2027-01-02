@@ -190,12 +190,21 @@ export async function transcribe(pcm: Uint8Array): Promise<string> {
 
 // ----- sync ----------------------------------------------------------------------
 
-export interface SyncStatus {
-  paired: boolean;
-  /** When a sync last completed (Unix milliseconds). */
+export interface SyncDevice {
+  id: string;
+  /** Empty until it has told. */
+  name: string;
+  /** When a sync with it last completed (Unix milliseconds). */
   last_synced_at: number | null;
   /** What the user has to do to sync again. */
   problem: string | null;
+}
+
+export interface SyncStatus {
+  /** The other devices. */
+  devices: SyncDevice[];
+  /** Whether a pairing code is waiting to be scanned. */
+  pairing: boolean;
   /** Whether this device scans the pairing code (the phone) or shows it. */
   scans: boolean;
 }
@@ -206,7 +215,8 @@ export const pairingCode = () => invoke<string>("sync_pairing_code");
 /** Pair with the device whose code reads `text`. */
 export const pair = (text: string) => invoke<void>("sync_pair", { text });
 export const syncNow = () => invoke<void>("sync_now");
-export const unpair = () => invoke<void>("sync_unpair");
+/** Remove a device, on all the others too. */
+export const unpair = (id: string) => invoke<void>("sync_unpair", { id });
 
 // ----- events --------------------------------------------------------------------
 
@@ -216,9 +226,9 @@ function on(event: string, onEvent: () => void): () => void {
   return () => void unlisten.then((stop) => stop());
 }
 
-/** Notes changed outside the UI: from the watch, or from the other device. */
+/** Notes changed outside the UI: from the watch, or from another device. */
 export const onNotesChanged = (onChange: () => void) => on("notes-changed", onChange);
-/** Settings arrived from the other device. */
+/** Settings arrived from another device. */
 export const onSettingsChanged = (onChange: () => void) => on("settings-changed", onChange);
 /** `syncStatus` changed. */
 export const onSyncChanged = (onChange: () => void) => on("sync-changed", onChange);

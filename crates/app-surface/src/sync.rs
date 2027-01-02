@@ -1,9 +1,11 @@
-//! What two paired devices send each other to keep their notes, and the
+//! What paired devices send each other to keep their notes, and the
 //! settings in [`Settings::SYNCED`](crate::Settings::SYNCED), the same.
 //!
 //! A device asks the other for everything changed since they last synced
 //! ([`DBManager::last_sync`]), gets it as [`Changes`], and merges it with
 //! [`DBManager::apply_changes`]. Sending the same changes twice is harmless.
+//! What one device got from another counts as changed when it arrived, so it is
+//! passed on to a third.
 //!
 //! [`DBManager::last_sync`]: crate::DBManager::last_sync
 //! [`DBManager::apply_changes`]: crate::DBManager::apply_changes
@@ -17,7 +19,7 @@ use crate::Repeat;
 
 /// The version of these types and of the merge rules. Devices sync only when
 /// theirs are the same.
-pub const SYNC_VERSION: u32 = 1;
+pub const SYNC_VERSION: u32 = 2;
 
 /// How far before the last sync to look for changes (one hour), in case the
 /// clock was set back or a change was being saved just then.
@@ -62,7 +64,7 @@ pub struct SyncSetting {
     pub updated_at: i64,
 }
 
-/// One device's changes since some time.
+/// What changed on one device, or arrived there, since some time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Changes {
     /// [`SYNC_VERSION`] of the sender.

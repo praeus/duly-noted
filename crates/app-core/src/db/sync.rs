@@ -44,7 +44,7 @@ pub(super) async fn changes_since(conn: &Connection, since: i64, now: i64) -> Re
         .query(
             &format!(
                 "SELECT {NOTE} FROM note n
-                 WHERE modified_at >= ?1
+                 WHERE modified_at >= ?1 OR received_at >= ?1
                     OR EXISTS (SELECT 1 FROM reminder r
                                WHERE r.note_id = n.id AND r.modified_at >= ?1)"
             ),
@@ -63,8 +63,9 @@ pub(super) async fn changes_since(conn: &Connection, since: i64, now: i64) -> Re
 
     let mut settings = BTreeMap::new();
     for section in Settings::SYNCED {
+        let received_at = setting_received_at(conn, section).await?;
         if let Some(setting) = find_setting(conn, section).await? {
-            if setting.updated_at >= since {
+            if setting.updated_at.max(received_at) >= since {
                 settings.insert(section.to_owned(), setting);
             }
         }
@@ -80,8 +81,8 @@ pub(super) async fn changes_since(conn: &Connection, since: i64, now: i64) -> Re
 }
 
 /// Call in a transaction: either everything is stored, with the time of
-/// the sync, or nothing is.
-pub(super) async fn apply(conn: &Connection, changes: &Changes) -> Result<SyncReport> {
+/// the sync, or nothing is. `now` is the time.
+pub(super) async fn apply(conn: &Connection, changes: &Changes, now: i64) -> Result<SyncReport> {
     if changes.version != SYNC_VERSION {
         return Err(Error::InvalidArgument(format!(
             "the other device uses sync version {}, this one {SYNC_VERSION}",
@@ -96,13 +97,13 @@ pub(super) async fn apply(conn: &Connection, changes: &Changes) -> Result<SyncRe
     let mut report = SyncReport::default();
     for theirs in &changes.notes {
         let Some((id, ours)) = find_note(conn, &theirs.guid).await? else {
-            insert_note(conn, theirs).await?;
+            insert_note(conn, theirs, now).await?;
             report.changed += 1;
             continue;
         };
         let merged = merge(&ours, theirs);
         if merged != ours {
-            store_note(conn, id, &ours, &merged).await?;
+            store_note(conn, id, &ours, &merged, now).await?;
             report.changed += 1;
         }
     }
@@ -112,7 +113,7 @@ pub(super) async fn apply(conn: &Connection, changes: &Changes) -> Result<SyncRe
         }
         let ours = find_setting(conn, section).await?;
         if ours.is_none_or(|ours| replaces(theirs, &ours)) {
-            store_setting(conn, section, &theirs.value, theirs.updated_at).await?;
+            store_setting(conn, section, &theirs.value, theirs.updated_at, Some(now)).await?;
             report.settings_changed = true;
         }
     }
@@ -141,17 +142,35 @@ pub(super) async fn find_setting(conn: &Connection, section: &str) -> Result<Opt
     }
 }
 
+/// When another device's version of `section` was stored here; 0 if none was.
+async fn setting_received_at(conn: &Connection, section: &str) -> Result<i64> {
+    let sql = "SELECT received_at FROM setting WHERE key = ?1";
+    let mut rows = conn.query(sql, [section]).await?;
+    Ok(match rows.next().await? {
+        Some(row) => row.get::<Option<i64>>(0)?.unwrap_or(0),
+        None => 0,
+    })
+}
+
+/// `received_at` is for one that came from another device.
 pub(super) async fn store_setting(
     conn: &Connection,
     section: &str,
     value: &Value,
     updated_at: i64,
+    received_at: Option<i64>,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO setting (key, value, updated_at) VALUES (?1, ?2, ?3)
+        "INSERT INTO setting (key, value, updated_at, received_at) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                                        updated_at = excluded.updated_at",
-        params![section, serde_json::to_string(value)?, updated_at],
+                                        updated_at = excluded.updated_at,
+                                        received_at = excluded.received_at",
+        params![
+            section,
+            serde_json::to_string(value)?,
+            updated_at,
+            received_at
+        ],
     )
     .await?;
     Ok(())
@@ -197,11 +216,11 @@ async fn load_reminders(conn: &Connection, id: NoteId, note: &mut SyncNote) -> R
     Ok(())
 }
 
-async fn insert_note(conn: &Connection, note: &SyncNote) -> Result<()> {
+async fn insert_note(conn: &Connection, note: &SyncNote, now: i64) -> Result<()> {
     conn.execute(
         "INSERT INTO note (guid, text, created_at, modified_at, deleted_at, note_changed_at,
-                           done)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                           done, received_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             note.guid.as_str(),
             note.text.as_str(),
@@ -209,7 +228,8 @@ async fn insert_note(conn: &Connection, note: &SyncNote) -> Result<()> {
             note.modified_at,
             note.deleted_at,
             note.note_changed_at,
-            note.done as i64
+            note.done as i64,
+            now
         ],
     )
     .await?;
@@ -218,10 +238,17 @@ async fn insert_note(conn: &Connection, note: &SyncNote) -> Result<()> {
 }
 
 /// Bring the stored note `old` to `new`.
-async fn store_note(conn: &Connection, id: NoteId, old: &SyncNote, new: &SyncNote) -> Result<()> {
+async fn store_note(
+    conn: &Connection,
+    id: NoteId,
+    old: &SyncNote,
+    new: &SyncNote,
+    now: i64,
+) -> Result<()> {
     conn.execute(
         "UPDATE note SET text = ?2, created_at = ?3, modified_at = ?4,
-                         deleted_at = ?5, note_changed_at = ?6, done = ?7
+                         deleted_at = ?5, note_changed_at = ?6, done = ?7,
+                         received_at = ?8
          WHERE id = ?1",
         params![
             id,
@@ -230,7 +257,8 @@ async fn store_note(conn: &Connection, id: NoteId, old: &SyncNote, new: &SyncNot
             new.modified_at,
             new.deleted_at,
             new.note_changed_at,
-            new.done as i64
+            new.done as i64,
+            now
         ],
     )
     .await?;

@@ -282,21 +282,22 @@ pub trait DBManager: Send + Sync {
 
     // ----- sync ----------------------------------------------------------
     // Notes, reminders and some settings; see [`crate::sync`]. Purging is not synced:
-    // the other device keeps the note.
+    // the other devices keep the note.
 
-    /// This database's id, by which the other device knows it.
+    /// This database's id, by which the other devices know it.
     async fn device_id(&self) -> Result<String>;
     /// When `device`'s changes were last stored here, by its own clock, to
     /// pass to its `changes_since`; 0 if never.
     async fn last_sync(&self, device: &str) -> Result<i64>;
-    /// Notes (or their reminders) and settings changed here since `since`, and
+    /// Notes (or their reminders) and settings that were changed here, or
+    /// arrived from another device, since `since` and
     /// [`SYNC_OVERLAP_MS`](crate::sync::SYNC_OVERLAP_MS) before it.
     async fn changes_since(&self, since: i64) -> Result<Changes>;
-    /// Merge the other device's changes into this database and remember the
+    /// Merge another device's changes into this database and remember the
     /// time of the sync, all or nothing. Reminders come with the notes, so do not
     /// look for dates in the texts. Fails with `InvalidArgument` if the other
     /// device's sync version differs.
     async fn apply_changes(&self, changes: &Changes) -> Result<SyncReport>;
-    /// Ask for everything at the next sync, whichever device it is with.
-    async fn forget_last_sync(&self) -> Result<()>;
+    /// Ask `device` for everything at the next sync.
+    async fn forget_last_sync(&self, device: &str) -> Result<()>;
 }

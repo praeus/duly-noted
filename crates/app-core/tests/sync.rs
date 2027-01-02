@@ -1,4 +1,4 @@
-//! Syncing two databases, with no network in between.
+//! Syncing databases, with no network in between.
 
 use std::time::Duration;
 
@@ -378,5 +378,91 @@ async fn random_changes_end_up_the_same() {
                 assert!(hits.items.iter().any(|h| h.note.id == note.id));
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn changes_are_passed_on_however_old() {
+    let (a, b, id, _) = synced_note().await;
+    let c = LocalDBManager::open_in_memory().await.unwrap();
+    sync(&b, &c).await;
+    let theme = json!({"appearance": {"theme": "dark"}});
+    a.update_note(id, "from a").await.unwrap();
+    a.update_settings(theme).await.unwrap();
+    tick().await;
+    // After the change, but before `b` knows of it.
+    sync(&b, &c).await;
+    tick().await;
+    sync(&a, &b).await;
+    sync(&b, &c).await;
+    assert_eq!(texts(&c).await, ["from a"]);
+    let settings = c.get_settings().await.unwrap();
+    assert_eq!(settings.appearance.theme, Theme::Dark);
+
+    // It stops there: once all have it, nothing is new to anyone.
+    for (x, y) in [(&a, &b), (&b, &c), (&a, &c)] {
+        let report = y.apply_changes(&pending(x, y).await).await.unwrap();
+        assert_eq!(report, Default::default());
+    }
+
+    // Pairing again asks that one device for everything, not the others.
+    let (from_a, from_b) = (a.device_id().await.unwrap(), b.device_id().await.unwrap());
+    c.forget_last_sync(&from_b).await.unwrap();
+    assert_eq!(c.last_sync(&from_b).await.unwrap(), 0);
+    assert!(c.last_sync(&from_a).await.unwrap() > 0);
+}
+
+/// Three devices that only ever sync in pairs, and seldom, end up the same.
+#[tokio::test]
+async fn random_changes_on_three_devices_end_up_the_same() {
+    for seed in 1..=40u64 {
+        let (a, b) = pair().await;
+        let c = LocalDBManager::open_in_memory().await.unwrap();
+        let all = [&a, &b, &c];
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n) as usize
+        };
+        for step in 0..120 {
+            let i = next(3);
+            let db = all[i];
+            let query = NoteQuery::new().deleted(DeletedFilter::Include);
+            let notes = db.list_notes(&query).await.unwrap().items;
+            if notes.is_empty() {
+                db.create_note(&format!("{seed} {step}")).await.unwrap();
+                continue;
+            }
+            let note = &notes[next(notes.len() as u64)];
+            let reminders = db.reminders_for(note.id).await.unwrap();
+            match next(9) {
+                0 => drop(db.create_note(&format!("new {step}")).await.unwrap()),
+                1 | 2 => {
+                    let text = format!("edit {step}");
+                    db.update_note(note.id, &text).await.unwrap();
+                }
+                3 => drop(db.delete_note(note.id).await.unwrap()),
+                4 => drop(db.set_note_done(note.id, !note.done).await.unwrap()),
+                5 if reminders.is_empty() => {
+                    db.add_reminder_from_text(note.id, 1_000, "soon")
+                        .await
+                        .unwrap();
+                }
+                6 => {
+                    if let Some(r) = reminders.first() {
+                        db.delete_reminder(r.id).await.unwrap();
+                    }
+                }
+                _ => sync(db, all[(i + 1 + next(2)) % 3]).await,
+            }
+        }
+        // `b` carries what `a` and `c` have to each other.
+        for (x, y) in [(&a, &b), (&b, &c), (&a, &b)] {
+            sync(x, y).await;
+        }
+        assert_eq!(contents(&a).await, contents(&b).await, "seed {seed}");
+        assert_eq!(contents(&b).await, contents(&c).await, "seed {seed}");
     }
 }

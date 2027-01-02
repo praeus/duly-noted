@@ -136,8 +136,8 @@ Model presets (`MODEL_PRESETS`, all GGUF Q4_K_M from Hugging Face):
 | `llama-3.2-3b` | 2.0 GB | Recent phones and laptops |
 | `qwen3-4b-2507` | 2.5 GB | Best for laptops and desktops |
 
-**Sync** (notes, reminders and settings, between two devices; see
-[Sync](#sync) for the connection). `changes_since(time)` returns what changed here,
+**Sync** (notes, reminders and settings, between devices; see
+[Sync](#sync) for the connection). `changes_since(time)` returns what changed or arrived here,
 `apply_changes` merges it on the other device, and `last_sync(device)` is the
 time to ask from next. Across devices, notes and reminders go by `guid`;
 the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
@@ -145,7 +145,7 @@ the integer ids are local. Rules (`crates/app-core/src/sync.rs`):
 - A note as a whole: the last save wins, by `modified_at`. Changing the text,
   marking done, deleting and restoring all set it.
 - Reminders: each on its own. Going off is not a change, so they go off on
-  both devices.
+  every device.
 - Settings: each section on its own, by the date it last changed. `llm` and
   `transcription` stay per device.
 - Deleted reminders stay in the table with a `deleted_at`, so the deletion
@@ -203,26 +203,31 @@ them.
 
 ## Sync
 
-`app-sync` keeps one phone and one desktop the same. They connect over
+`app-sync` keeps a phone and any number of desktops the same. They connect over
 [iroh](https://docs.rs/iroh), encrypted end to end: directly where the network
 allows it, otherwise through one of iroh's public relays, which see who is
-talking but not the notes. Neither device needs an open port or an account.
+talking but not the notes. No device needs an open port or an account.
 
 - **Pairing**: Settings > Connect shows a QR code on the desktop, which the
   phone scans the same way. It holds the desktop's public key and a code that
-  works once, for ten minutes. Each app then accepts only the other. Pairing
-  with a new phone replaces the old one; Disconnect on either side ends it for
-  both (a device that cannot be reached finds out at its next sync).
+  works once, for ten minutes. Each app accepts only the devices it is paired
+  with.
+- **More devices**: scan each desktop's code with the phone. Paired devices
+  tell each other who else they are paired with, so the desktops then sync
+  directly too, without the phone. Disconnect removes a device from all of
+  them (one that cannot be reached finds out at its next sync). The last
+  change to the list wins, as for notes (`crates/app-sync/src/store.rs`).
 - **When**: at start, two seconds after a change, every five minutes, when
   Sync now is pressed, and on the phone when the app comes back to the
   foreground. The desktop syncs while hidden in the tray; the phone does not
   sync with the app closed yet.
 - **What**: each asks for what changed since it last stored the other's
-  changes (`crates/app-sync/src/session.rs`). A sync that breaks off is done
+  changes, or arrived from a third device since
+  (`crates/app-sync/src/session.rs`). A sync that breaks off is done
   again. Apps with a different `SYNC_VERSION` do not sync, and say so in
   Settings.
 
-The key and the paired device are in `sync.json` in the data dir. The
+The key and the paired devices are in `sync.json` in the data dir. The
 connection only runs while paired or pairing. The UI reloads on the
 `notes-changed`, `settings-changed` and `sync-changed` events.
 

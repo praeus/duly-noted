@@ -497,6 +497,13 @@ button.time-step svg {
   gap: 8px;
 }
 
+.sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .segmented {
   display: inline-flex;
   border: 1px solid var(--line);

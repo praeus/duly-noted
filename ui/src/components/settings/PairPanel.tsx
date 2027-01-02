@@ -1,13 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSyncStatus } from "../../hooks/useSyncStatus";
 import { pairingCode } from "../../lib/api";
 import { Panel } from "../Panel";
 import { useToast } from "../Toast";
 
-/** The code for the phone to scan. Closes once it has. */
+/** The code for the phone to scan. Closes once it has, or the code expires. */
 export function PairPanel({ onBack }: { onBack: () => void }) {
   const { report } = useToast();
-  const paired = useSyncStatus()?.paired ?? false;
+  const pairing = useSyncStatus()?.pairing ?? false;
+  const wasPairing = useRef(false);
   const [code, setCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -18,8 +19,9 @@ export function PairPanel({ onBack }: { onBack: () => void }) {
   }, [onBack, report]);
 
   useEffect(() => {
-    if (paired) onBack();
-  }, [paired, onBack]);
+    if (wasPairing.current && !pairing) onBack();
+    wasPairing.current = pairing;
+  }, [pairing, onBack]);
 
   return (
     <Panel onBack={onBack}>
