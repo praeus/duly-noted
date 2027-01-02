@@ -1,4 +1,6 @@
 fn main() {
+    // tauri_build puts the icon in the Windows executable but does not watch it.
+    println!("cargo:rerun-if-changed=icons");
     copy_android_cxx_shared();
     tauri_build::build()
 }
